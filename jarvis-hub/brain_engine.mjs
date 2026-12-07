@@ -27,7 +27,7 @@ import {
   readAssignmentDocument,
   writeAssignmentDeliverable,
 } from "./assignment_tools.mjs";
-import { runBrowserAction } from "./browser_agent.mjs";
+import { attachFileToChromeAi, runBrowserAction } from "./browser_agent.mjs";
 import {
   gmailInbox,
   gmailInboxAll,
@@ -141,7 +141,7 @@ function buildSystemAndTurnPrompt({
     '  "needs_approval": false,',
     '  "approval_type": "whatsapp_send | email_send | destructive | external_action",',
     '  "tool": {',
-    '    "name": "comms_triage | comms_draft | task_radar | agent_delegate | overnight_queue | creative_studio | import_knowledge | browser | find_files | read_document | write_deliverable | mac_power | open_url | open_app | chrome_action | screen_input | shell_read | save_note | search_vault | scan_laptop | volume | none",',
+    '    "name": "comms_triage | comms_draft | task_radar | agent_delegate | overnight_queue | creative_studio | attach_to_ai | import_knowledge | browser | find_files | read_document | write_deliverable | mac_power | open_url | open_app | chrome_action | screen_input | shell_read | save_note | search_vault | scan_laptop | volume | none",',
     '    "args": {}',
     "  },",
     '  "reply": "Concise, natural spoken response to Uday (1-2 sentences)"',
@@ -167,6 +167,7 @@ function buildSystemAndTurnPrompt({
     '- agent_delegate: {"agent": "openclaw|hermes", "prompt": "..."} — Delegate deep coding/research/CLI work to Hermes Agent or OpenClaw Gateway.',
     '- overnight_queue: {"action": "enqueue|list|run_next|briefing", "title": "...", "prompt": "...", "agent": "openclaw|hermes"} — Manage overnight background jobs or generate Morning Briefing.',
     '- creative_studio: {"action": "status|voiceover|render_short|open_stitch|open_dyad|comfy_prompt|qwen_image|music_gen", "text": "...", "prompt": "...", "audioPath": "..."} — Creative Studio & Web Deploy connectors (Kokoro/Voicebox, FFmpeg, Stitch, Dyad, remote ComfyUI/Qwen/ACE-Step).',
+    '- attach_to_ai: {"site": "chatgpt|claude|gemini", "filePath": "...", "prompt": "..."} — Attach a downloaded/local PDF, DOCX, TXT, or image directly to Uday\'s signed-in ChatGPT/Claude/Gemini tab in Chrome and submit the prompt.',
     '- scan_laptop: {} — Re-scan Mac apps, RAM, and SSD.',
     '- volume: {"level": 0..100 | "up" | "down" | "mute"}',
     "",
@@ -551,6 +552,10 @@ async function executeBrainTool(tool) {
 
   if (name === "creative_studio") {
     return runCreativeAction(args);
+  }
+
+  if (name === "attach_to_ai") {
+    return attachFileToChromeAi(args);
   }
 
   if (name === "scan_laptop") {

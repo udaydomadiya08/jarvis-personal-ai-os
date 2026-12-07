@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { chromium } from "playwright-core";
+import { readAssignmentDocument, resolveSafePath } from "./assignment_tools.mjs";
 import { captureScreenJpeg, runAppleScript } from "./mac_bridge.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -404,4 +405,115 @@ export async function runBrowserAction(args = {}) {
   }
 
   return { ok: false, error: `Unsupported browser action: ${action}` };
+}
+
+const AI_SITE_URLS = {
+  chatgpt: "https://chatgpt.com/",
+  claude: "https://claude.ai/new",
+  gemini: "https://gemini.google.com/app",
+};
+
+const MIME_MAP = {
+  ".pdf": "application/pdf",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".txt": "text/plain",
+  ".md": "text/markdown",
+  ".csv": "text/csv",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+};
+
+export async function attachFileToChromeAi({ site = "chatgpt", filePath = "", prompt = "" } = {}) {
+  const targetSite = String(site || "chatgpt").toLowerCase();
+  const baseUrl = AI_SITE_URLS[targetSite] || AI_SITE_URLS.chatgpt;
+  const domain = new URL(baseUrl).hostname;
+  const safePath = resolveSafePath(filePath);
+  if (!fs.existsSync(safePath)) {
+    return { ok: false, error: `File not found: ${safePath}` };
+  }
+  const fileName = path.basename(safePath);
+  const ext = path.extname(safePath).toLowerCase();
+  const mime = MIME_MAP[ext] || "application/octet-stream";
+  const st = fs.statSync(safePath);
+  const canAttachBinary = st.size <= 3.5 * 1024 * 1024;
+  const fileB64 = canAttachBinary ? fs.readFileSync(safePath).toString("base64") : "";
+  let fallbackText = "";
+  if (!canAttachBinary || ext === ".txt" || ext === ".md" || ext === ".docx" || ext === ".pdf") {
+    const doc = await readAssignmentDocument({ filePath: safePath }).catch(() => null);
+    if (doc?.ok) fallbackText = doc.textPreview || "";
+  }
+
+  const userPrompt = String(prompt || `Please analyze the attached file (${fileName}) and complete the instructions.`).trim();
+
+  if (await canUseSignedInChrome()) {
+    const payload = JSON.stringify({ fileName, mime, fileB64, userPrompt, fallbackText });
+    const js = `
+      const data = ${payload};
+      let attached = false;
+      const fileInput = document.querySelector("input[type='file']");
+      if (fileInput && data.fileB64) {
+        try {
+          const bin = atob(data.fileB64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const file = new File([bytes], data.fileName, { type: data.mime });
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          fileInput.files = dt.files;
+          fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+          attached = true;
+        } catch {}
+      }
+      const box = document.querySelector("#prompt-textarea, .ProseMirror[contenteditable='true'], rich-textarea [contenteditable='true'], textarea, [contenteditable='true']");
+      if (!box) return JSON.stringify({ ok: false, error: "AI prompt input box not found on page." });
+      const textToSend = attached
+        ? data.userPrompt
+        : (data.fallbackText ? "Document (" + data.fileName + "):\\n" + data.fallbackText.slice(0, 6000) + "\\n\\nPrompt: " + data.userPrompt : data.userPrompt);
+      box.focus();
+      if (box.isContentEditable) {
+        box.textContent = textToSend;
+        box.dispatchEvent(new InputEvent("input", { bubbles: true, data: textToSend }));
+      } else {
+        box.value = textToSend;
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      const sendBtn = document.querySelector("button[data-testid='send-button'], button[aria-label*='Send'], button[aria-label*='Submit']");
+      if (sendBtn && !sendBtn.disabled) sendBtn.click();
+      return JSON.stringify({ ok: true, mode: "signed-in-chrome", attached, sentPrompt: true, fileName: data.fileName, title: document.title });
+    `;
+    const b64 = Buffer.from(`(() => { ${js} })()`, "utf8").toString("base64");
+    const script = [
+      'tell application "Google Chrome"',
+      "  activate",
+      "  if (count of windows) = 0 then make new window",
+      "  set targetTab to missing value",
+      "  repeat with w in windows",
+      "    repeat with ti from 1 to (count of tabs of w)",
+      "      set t to tab ti of w",
+      `      if (URL of t as text) contains "${domain}" then`,
+      "        set targetTab to t",
+      "        set active tab index of w to ti",
+      "        exit repeat",
+      "      end if",
+      "    end repeat",
+      "    if targetTab is not missing value then exit repeat",
+      "  end repeat",
+      "  if targetTab is missing value then",
+      `    set targetTab to make new tab at end of tabs of front window with properties {URL:"${baseUrl}"}`,
+      "    delay 3.5",
+      "  end if",
+      `  return execute targetTab javascript "eval(atob('${b64}'))"`,
+      "end tell",
+    ];
+    const argsList = script.flatMap((l) => ["-e", l]);
+    const { stdout } = await execFileAsync("/usr/bin/osascript", argsList, { timeout: 25_000 });
+    try {
+      return JSON.parse(String(stdout || "").trim());
+    } catch {
+      return { ok: true, raw: String(stdout || "").trim() };
+    }
+  }
+
+  return { ok: false, error: "Signed-in Chrome Apple Events not available." };
 }
