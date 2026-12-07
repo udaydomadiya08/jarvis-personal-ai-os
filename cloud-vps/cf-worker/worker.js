@@ -140,7 +140,7 @@ async function processMessage(msg, env) {
   }
 
   const normalized =
-    lower === "/lock" || lower === "lock" ? "Lock my Mac screen" : text.replace(/^\/(approve|reject)\s+/i, "$1 ");
+    lower === "/lock" || lower === "lock" ? "Lock my Mac screen" : text.replace(/^\/(approve|reject)\b/i, "$1");
   const macRes = await tryForwardToMac(normalized, env);
   if (macRes.macOnline && macRes.reply) {
     return sendTelegram(chatId, macRes.reply, env);

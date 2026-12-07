@@ -93,6 +93,18 @@ export async function executeApprovedPayload(item) {
       body: item.payload.body,
     });
   }
+  if (item.payload.rawPrompt) {
+    const rp = String(item.payload.rawPrompt).toLowerCase();
+    if (/shut\s*d[ow]+n|shutdwon/.test(rp)) {
+      return runMacPowerAction({ action: "shutdown" });
+    }
+    if (/restart|reboot/.test(rp)) {
+      return runMacPowerAction({ action: "restart" });
+    }
+    if (/log\s*out|logout/.test(rp)) {
+      return runMacPowerAction({ action: "logout" });
+    }
+  }
   return null;
 }
 
@@ -215,9 +227,9 @@ export async function handleUserPrompt(rawPrompt, { seeScreen = false } = {}) {
     return { message: msg, mode: before.mode, shouldSpeak: !isSilentMode };
   }
 
-  // 4. Direct voice/text approval/rejection ("approve 3", "approve it", "approve", "reject it")
+  // 4. Direct voice/text/Telegram approval/rejection ("/approve", "approve 3", "approve it", "confirm")
   const approveMatch = lower.match(
-    /^\s*(?:yes[\s,]+)?(approve|reject|confirm|cancel)(?:\s+#?([a-z0-9_-]+))?[.!\s]*$/i
+    /^\s*\/?(?:yes[\s,]+)?(approve|reject|confirm|cancel)(?:\s+#?([a-z0-9_-]+))?[.!\s]*$/i
   );
   if (approveMatch) {
     const verb = approveMatch[1].toLowerCase();
