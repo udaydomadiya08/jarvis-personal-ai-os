@@ -11,6 +11,18 @@ const SUGGEST_TEXT = [
 ].join("\n");
 
 async function resolveMacHubUrl(env) {
+  if (env?.JARVIS_TUNNEL_FEED_URL) {
+    try {
+      const resp = await fetch(`${env.JARVIS_TUNNEL_FEED_URL}?t=${Date.now()}`, {
+        headers: { "User-Agent": "jarvis-cf-worker" },
+        signal: AbortSignal.timeout(4500),
+      });
+      if (resp.ok) {
+        const raw = (await resp.text()).trim();
+        if (/^https:\/\//i.test(raw)) return raw.replace(/\/+$/, "");
+      }
+    } catch {}
+  }
   const gistId = env?.JARVIS_GIST_ID || DEFAULT_GIST_ID;
   if (!gistId) return "";
   try {
@@ -33,12 +45,12 @@ async function resolveMacHubUrl(env) {
 }
 
 async function tryForwardToMac(promptText, env) {
-  if (!env.JARVIS_HUB_TOKEN) return null;
+  if (!env.JARVIS_HUB_TOKEN) return { macOnline: false, reply: null };
   const macUrl = await resolveMacHubUrl(env);
-  if (!macUrl) return null;
+  if (!macUrl) return { macOnline: false, reply: null };
   try {
-    const h = await fetch(`${macUrl}/health`, { signal: AbortSignal.timeout(3500) });
-    if (!h.ok) return null;
+    const h = await fetch(`${macUrl}/health`, { signal: AbortSignal.timeout(4500) });
+    if (!h.ok) return { macOnline: false, reply: null };
     const chat = await fetch(`${macUrl}/api/chat`, {
       method: "POST",
       headers: {
@@ -46,17 +58,17 @@ async function tryForwardToMac(promptText, env) {
         "x-jarvis-token": env.JARVIS_HUB_TOKEN,
       },
       body: JSON.stringify({ prompt: promptText, seeScreen: false }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(25_000),
     });
-    if (!chat.ok) return null;
+    if (!chat.ok) return { macOnline: true, reply: `Mac Hub returned HTTP ${chat.status}.` };
     const data = await chat.json();
     let reply = data?.message?.text || "Done on Mac.";
     if (data?.approval?.id) {
       reply += `\n\nReply "/approve ${data.approval.id}" or "/reject ${data.approval.id}".`;
     }
-    return reply;
-  } catch {
-    return null;
+    return { macOnline: true, reply };
+  } catch (err) {
+    return { macOnline: true, reply: `Mac Hub timed out or errored: ${err.message}` };
   }
 }
 
@@ -127,10 +139,11 @@ async function processMessage(msg, env) {
     );
   }
 
-  const normalized = text.replace(/^\/(approve|reject)\s+/i, "$1 ");
-  const macReply = await tryForwardToMac(normalized, env);
-  if (macReply) {
-    return sendTelegram(chatId, macReply, env);
+  const normalized =
+    lower === "/lock" || lower === "lock" ? "Lock my Mac screen" : text.replace(/^\/(approve|reject)\s+/i, "$1 ");
+  const macRes = await tryForwardToMac(normalized, env);
+  if (macRes.macOnline && macRes.reply) {
+    return sendTelegram(chatId, macRes.reply, env);
   }
   const cloudReply = await askGeminiCloud(
     `You are Jarvis, Uday's 24/7 Cloud AI assistant (MacBook is currently asleep/offline). Answer concisely:\n\n${text}`,
