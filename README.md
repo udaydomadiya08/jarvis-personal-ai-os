@@ -74,5 +74,9 @@ node tests/test_jarvis_hub.mjs
 - **macOS:** Full support out of the box (live screen/input, signed-in Chrome Apple Events, Apple Notes importer, WhatsApp Desktop SQLite triage, Mac power controls, `textutil` `.docx`).
 - **Windows / Linux:** Hub, PWA, AI Brain, Playwright Chrome (`--remote-debugging-port=9222`), Cloudflare Worker, Telegram Bot, Second Brain, and GitHub Actions work identically. macOS-specific helpers (`osascript`, `screencapture`, `pmset`) can be swapped for native OS equivalents (`xdotool`/`powershell`) if needed.
 
-## Security
-- Never commit `~/.jarvis/`, `.env`, tokens, or personal data. All credentials stay in `0600` files outside the repo or encrypted Cloudflare/GitHub secrets.
+## Security & Privacy
+- **100% Self-Owned (Zero Central Server):** Data flows only between your own laptop, phone, and personal AI/cloud accounts — zero telemetry or third-party servers.
+- **Keep Secrets Local:** Never commit `~/.jarvis/`, `.env`, `.wrangler/`, tokens, or personal data. All credentials live in `0600` files or encrypted Cloudflare/GitHub secrets.
+- **Keep Backups Private:** Always set your `jarvis-vault-backup` repo to **Private** and your tunnel Gist to **Unlisted/Secret**; never share your `hub-token` or bot tokens.
+- **Approval Gate (`F7`) & Path Guardrails:** External sends (Email/WhatsApp) and destructive power actions (`shutdown`, `restart`, `logout`, `force_quit`) require explicit approval; `~/.jarvis`, `~/.ssh`, and `.env` are blocked from AI file tools.
+- **Personal Laptop Only:** Only enable Chrome `Allow JavaScript from Apple Events` and Screen Recording on your own personal laptop (never on shared/public computers). Use **Tailscale (`F4`)** for private-only access without a public tunnel URL.
