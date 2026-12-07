@@ -45,7 +45,7 @@ async function tryForwardToMac(promptText) {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-jarvis-token": HUB_TOKEN,
+        Authorization: `Bearer ${HUB_TOKEN}`,
       },
       body: JSON.stringify({ prompt: promptText, seeScreen: false }),
       signal: AbortSignal.timeout(25_000),

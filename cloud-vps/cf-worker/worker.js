@@ -55,7 +55,7 @@ async function tryForwardToMac(promptText, env) {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-jarvis-token": env.JARVIS_HUB_TOKEN,
+        Authorization: `Bearer ${env.JARVIS_HUB_TOKEN}`,
       },
       body: JSON.stringify({ prompt: promptText, seeScreen: false }),
       signal: AbortSignal.timeout(25_000),
