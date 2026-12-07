@@ -167,7 +167,7 @@ function buildSystemAndTurnPrompt({
     '- agent_delegate: {"agent": "openclaw|hermes", "prompt": "..."} — Delegate deep coding/research/CLI work to Hermes Agent or OpenClaw Gateway.',
     '- overnight_queue: {"action": "enqueue|list|run_next|briefing", "title": "...", "prompt": "...", "agent": "openclaw|hermes"} — Manage overnight background jobs or generate Morning Briefing.',
     '- creative_studio: {"action": "status|voiceover|render_short|open_stitch|open_dyad|comfy_prompt|qwen_image|music_gen", "text": "...", "prompt": "...", "audioPath": "..."} — Creative Studio & Web Deploy connectors (Kokoro/Voicebox, FFmpeg, Stitch, Dyad, remote ComfyUI/Qwen/ACE-Step).',
-    '- attach_to_ai: {"site": "chatgpt|claude|gemini", "filePath": "...", "prompt": "..."} — Attach a downloaded/local PDF, DOCX, TXT, or image directly to Uday\'s signed-in ChatGPT/Claude/Gemini tab in Chrome and submit the prompt.',
+    '- attach_to_ai: {"site": "chatgpt|claude|gemini", "filePath": "...", "filePaths": ["...", "..."], "prompt": "..."} — Attach one or multiple downloaded/local files (PDF, DOCX, TXT, images) directly to Uday\'s signed-in ChatGPT/Claude/Gemini tab in Chrome and submit the prompt.',
     '- scan_laptop: {} — Re-scan Mac apps, RAM, and SSD.',
     '- volume: {"level": 0..100 | "up" | "down" | "mute"}',
     "",

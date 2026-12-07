@@ -424,52 +424,84 @@ const MIME_MAP = {
   ".jpeg": "image/jpeg",
 };
 
-export async function attachFileToChromeAi({ site = "chatgpt", filePath = "", prompt = "" } = {}) {
+export async function attachFileToChromeAi({
+  site = "chatgpt",
+  filePath = "",
+  filePaths = [],
+  prompt = "",
+} = {}) {
   const targetSite = String(site || "chatgpt").toLowerCase();
   const baseUrl = AI_SITE_URLS[targetSite] || AI_SITE_URLS.chatgpt;
   const domain = new URL(baseUrl).hostname;
-  const safePath = resolveSafePath(filePath);
-  if (!fs.existsSync(safePath)) {
-    return { ok: false, error: `File not found: ${safePath}` };
-  }
-  const fileName = path.basename(safePath);
-  const ext = path.extname(safePath).toLowerCase();
-  const mime = MIME_MAP[ext] || "application/octet-stream";
-  const st = fs.statSync(safePath);
-  const canAttachBinary = st.size <= 3.5 * 1024 * 1024;
-  const fileB64 = canAttachBinary ? fs.readFileSync(safePath).toString("base64") : "";
-  let fallbackText = "";
-  if (!canAttachBinary || ext === ".txt" || ext === ".md" || ext === ".docx" || ext === ".pdf") {
-    const doc = await readAssignmentDocument({ filePath: safePath }).catch(() => null);
-    if (doc?.ok) fallbackText = doc.textPreview || "";
+  const rawList = [
+    ...(Array.isArray(filePaths) ? filePaths : []),
+    ...(filePath ? [filePath] : []),
+  ]
+    .map((p) => String(p || "").trim())
+    .filter(Boolean);
+  if (rawList.length === 0) {
+    return { ok: false, error: "filePath or filePaths is required" };
   }
 
-  const userPrompt = String(prompt || `Please analyze the attached file (${fileName}) and complete the instructions.`).trim();
+  const preparedFiles = [];
+  const fallbackChunks = [];
+  for (const raw of rawList.slice(0, 6)) {
+    const safePath = resolveSafePath(raw);
+    if (!fs.existsSync(safePath)) {
+      return { ok: false, error: `File not found: ${safePath}` };
+    }
+    const fileName = path.basename(safePath);
+    const ext = path.extname(safePath).toLowerCase();
+    const mime = MIME_MAP[ext] || "application/octet-stream";
+    const st = fs.statSync(safePath);
+    const canAttachBinary = st.size <= 3.5 * 1024 * 1024;
+    const fileB64 = canAttachBinary ? fs.readFileSync(safePath).toString("base64") : "";
+    if (!canAttachBinary || ext === ".txt" || ext === ".md" || ext === ".docx" || ext === ".pdf") {
+      const doc = await readAssignmentDocument({ filePath: safePath }).catch(() => null);
+      if (doc?.ok && doc.textPreview) {
+        fallbackChunks.push(`Document (${fileName}):\n${doc.textPreview.slice(0, 3000)}`);
+      }
+    }
+    preparedFiles.push({ fileName, mime, fileB64 });
+  }
+
+  const fileNames = preparedFiles.map((f) => f.fileName);
+  const userPrompt = String(
+    prompt || `Please analyze the attached file(s) (${fileNames.join(", ")}) and complete the instructions.`
+  ).trim();
 
   if (await canUseSignedInChrome()) {
-    const payload = JSON.stringify({ fileName, mime, fileB64, userPrompt, fallbackText });
+    const payload = JSON.stringify({
+      files: preparedFiles,
+      userPrompt,
+      fallbackText: fallbackChunks.join("\n\n---\n\n"),
+    });
     const js = `
       const data = ${payload};
-      let attached = false;
+      let attachedCount = 0;
       const fileInput = document.querySelector("input[type='file']");
-      if (fileInput && data.fileB64) {
+      if (fileInput && Array.isArray(data.files)) {
         try {
-          const bin = atob(data.fileB64);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          const file = new File([bytes], data.fileName, { type: data.mime });
           const dt = new DataTransfer();
-          dt.items.add(file);
-          fileInput.files = dt.files;
-          fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-          attached = true;
+          for (const f of data.files) {
+            if (!f.fileB64) continue;
+            const bin = atob(f.fileB64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            dt.items.add(new File([bytes], f.fileName, { type: f.mime }));
+            attachedCount++;
+          }
+          if (attachedCount > 0) {
+            fileInput.files = dt.files;
+            fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+          }
         } catch {}
       }
       const box = document.querySelector("#prompt-textarea, .ProseMirror[contenteditable='true'], rich-textarea [contenteditable='true'], textarea, [contenteditable='true']");
       if (!box) return JSON.stringify({ ok: false, error: "AI prompt input box not found on page." });
-      const textToSend = attached
+      const textToSend = attachedCount === data.files.length
         ? data.userPrompt
-        : (data.fallbackText ? "Document (" + data.fileName + "):\\n" + data.fallbackText.slice(0, 6000) + "\\n\\nPrompt: " + data.userPrompt : data.userPrompt);
+        : (data.fallbackText ? data.fallbackText.slice(0, 7000) + "\\n\\nPrompt: " + data.userPrompt : data.userPrompt);
       box.focus();
       if (box.isContentEditable) {
         box.textContent = textToSend;
@@ -480,7 +512,7 @@ export async function attachFileToChromeAi({ site = "chatgpt", filePath = "", pr
       }
       const sendBtn = document.querySelector("button[data-testid='send-button'], button[aria-label*='Send'], button[aria-label*='Submit']");
       if (sendBtn && !sendBtn.disabled) sendBtn.click();
-      return JSON.stringify({ ok: true, mode: "signed-in-chrome", attached, sentPrompt: true, fileName: data.fileName, title: document.title });
+      return JSON.stringify({ ok: true, mode: "signed-in-chrome", attachedCount, fileNames: data.files.map(f => f.fileName), sentPrompt: true, title: document.title });
     `;
     const b64 = Buffer.from(`(() => { ${js} })()`, "utf8").toString("base64");
     const script = [
