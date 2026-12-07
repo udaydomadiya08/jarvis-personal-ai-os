@@ -22,7 +22,7 @@ A **₹0/month, zero-vendor-lock-in** Personal AI OS that connects your **laptop
 
 ### 2. Clone & Install
 ```bash
-git clone https://github.com/YOUR_USERNAME/jarvis-personal-ai-os.git
+git clone https://github.com/udaydomadiya08/jarvis-personal-ai-os.git
 cd jarvis-personal-ai-os
 cd jarvis-hub && npm install && cd ..
 node tests/test_jarvis_hub.mjs
