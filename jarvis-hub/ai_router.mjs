@@ -215,11 +215,20 @@ export async function handleUserPrompt(rawPrompt, { seeScreen = false } = {}) {
     return { message: msg, mode: before.mode, shouldSpeak: !isSilentMode };
   }
 
-  // 4. Direct voice approval/rejection ("approve 3" / "reject 3")
-  const approveMatch = lower.match(/^(approve|reject)\s+#?([a-z0-9_-]+)\b/);
+  // 4. Direct voice/text approval/rejection ("approve 3", "approve it", "approve", "reject it")
+  const approveMatch = lower.match(
+    /^\s*(?:yes[\s,]+)?(approve|reject|confirm|cancel)(?:\s+#?([a-z0-9_-]+))?[.!\s]*$/i
+  );
   if (approveMatch) {
-    const decision = approveMatch[1] === "approve" ? "approved" : "rejected";
-    const item = decideApproval(approveMatch[2], decision);
+    const verb = approveMatch[1].toLowerCase();
+    const decision = verb === "approve" || verb === "confirm" ? "approved" : "rejected";
+    const rawTarget = (approveMatch[2] || "").toLowerCase();
+    let targetId = rawTarget;
+    if (!rawTarget || ["it", "this", "that", "latest", "last", "now"].includes(rawTarget)) {
+      const latestPending = (before.approvals || []).find((a) => a.status === "pending");
+      targetId = latestPending ? latestPending.id : "";
+    }
+    const item = targetId ? decideApproval(targetId, decision) : null;
     if (item) {
       let execRes = null;
       if (decision === "approved") {

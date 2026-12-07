@@ -64,10 +64,11 @@ export async function runMacPowerAction({ action, app = "" } = {}) {
   if (act === "shutdown") {
     if (!dryRun) {
       setTimeout(() => {
-        execFile("/usr/bin/osascript", [
-          "-e",
-          'tell application "System Events" to shut down',
-        ]);
+        execFile(
+          "/usr/bin/osascript",
+          ["-e", 'tell application "System Events" to shut down'],
+          () => {}
+        );
       }, 600);
     }
     return { ok: true, action: "shutdown", detail: "Mac shutdown initiated." };
@@ -76,10 +77,11 @@ export async function runMacPowerAction({ action, app = "" } = {}) {
   if (act === "restart") {
     if (!dryRun) {
       setTimeout(() => {
-        execFile("/usr/bin/osascript", [
-          "-e",
-          'tell application "System Events" to restart',
-        ]);
+        execFile(
+          "/usr/bin/osascript",
+          ["-e", 'tell application "System Events" to restart'],
+          () => {}
+        );
       }, 600);
     }
     return { ok: true, action: "restart", detail: "Mac restart initiated." };
@@ -88,10 +90,11 @@ export async function runMacPowerAction({ action, app = "" } = {}) {
   if (act === "logout") {
     if (!dryRun) {
       setTimeout(() => {
-        execFile("/usr/bin/osascript", [
-          "-e",
-          'tell application "System Events" to log out',
-        ]);
+        execFile(
+          "/usr/bin/osascript",
+          ["-e", 'tell application "System Events" to log out'],
+          () => {}
+        );
       }, 600);
     }
     return { ok: true, action: "logout", detail: "macOS logout initiated." };

@@ -402,7 +402,7 @@ try {
   const voiceApprove = await fetch(`${baseUrl}/api/chat`, {
     method: "POST",
     headers,
-    body: JSON.stringify({ prompt: `approve ${shutRes.approval.id}` }),
+    body: JSON.stringify({ prompt: `approve it` }),
   }).then((r) => r.json());
   assert.equal(voiceApprove.item.status, "approved");
   assert.equal(voiceApprove.execRes.action, "shutdown");
