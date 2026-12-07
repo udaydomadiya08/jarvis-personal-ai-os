@@ -1,0 +1,71 @@
+{
+  "project": "Project JARVIS — Zero-Cost Personal AI OS",
+  "spec": "specs/jarvis-ultimate-automation.md",
+  "features": [
+    {
+      "id": "F1",
+      "name": "OpenClaw Gateway running on 127.0.0.1:18789 with token auth & Hermes Agent venv repaired/verified",
+      "passes": true
+    },
+    {
+      "id": "F2",
+      "name": "Hardware auto-detector (8GB RAM / free SSD check) selecting safe quantized Ollama models without disk overflow",
+      "passes": true
+    },
+    {
+      "id": "F3",
+      "name": "OmniRoute universal free LLM gateway configured with multi-provider quota/error auto-failover",
+      "passes": true
+    },
+    {
+      "id": "F4",
+      "name": "Mac always-awake plugged-in utility + Tailscale private mesh connecting Mac & Samsung M35",
+      "passes": true
+    },
+    {
+      "id": "F5",
+      "name": "jarvis-hub Mobile PWA with Voice STT/TTS, persistent conversation/task log, and Class/Meeting/Night modes",
+      "passes": true
+    },
+    {
+      "id": "F6",
+      "name": "Live pinch-to-zoom Mac screen stream (noVNC / remote input) embedded inside jarvis-hub",
+      "passes": true
+    },
+    {
+      "id": "F7",
+      "name": "Approval queue blocking unapproved external writes (Email/WhatsApp send, publish, delete) until confirmed",
+      "passes": true
+    },
+    {
+      "id": "F8",
+      "name": "Obsidian portable Markdown Second Brain vault with importers (Chrome bookmarks, YouTube, WhatsApp, Notes, GitHub) & search",
+      "passes": true
+    },
+    {
+      "id": "F9",
+      "name": "Human-like Chrome/Playwright & macOS YouTube voice control with screenshot verification",
+      "passes": true
+    },
+    {
+      "id": "F10",
+      "name": "Email & WhatsApp triage + attachment extraction into File-to-AI pipeline returning validated output to phone",
+      "passes": true
+    },
+    {
+      "id": "F11",
+      "name": "Samsung M35 Android 'Hey Jarvis' wake-word / Bixby-replacement integration & Telegram morning briefing",
+      "passes": true
+    },
+    {
+      "id": "F12",
+      "name": "Creative Studio & Web deploy connectors documented/wired (Voicebox, Stitch, Dyad->GitHub/Vercel, Qwen Image, ACE-Step, ComfyUI)",
+      "passes": true
+    },
+    {
+      "id": "F13",
+      "name": "Oracle Cloud Always Free hardened deploy bundle (Podman/Docker, loopback OpenClaw, Tailscale, UFW, backup sync)",
+      "passes": true
+    }
+  ]
+}

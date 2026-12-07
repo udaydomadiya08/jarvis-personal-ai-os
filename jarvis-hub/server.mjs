@@ -1,0 +1,720 @@
+/**
+ * jarvis-hub HTTP + SSE server.
+ * Serves the unified Mobile PWA and authenticated API endpoints for voice routing,
+ * Class/Meeting silent modes, approvals, Obsidian Second Brain, and live Mac screen control.
+ */
+
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+import { getAiKeysStatus, saveAiKeys } from "./ai_keys.mjs";
+import { delegateToExternalAgent, getAgentBridgeStatus } from "./agent_bridge.mjs";
+import { startAutopilotScheduler } from "./autopilot_scheduler.mjs";
+import { startTelegramBotPoller } from "./telegram_bot.mjs";
+import {
+  getCreativeConnectorsStatus,
+  runCreativeAction,
+  saveCreativeEndpoints,
+} from "./creative_studio.mjs";
+import { executeApprovedPayload, handleUserPrompt } from "./ai_router.mjs";
+import {
+  buildMorningBriefing,
+  deliverTelegramBriefing,
+  enqueueOvernightTask,
+  listOvernightTasks,
+  runNextOvernightTask,
+} from "./overnight_briefing.mjs";
+import { getCachedLaptopProfile, scanLaptopProfile } from "./laptop_profiler.mjs";
+import {
+  evaluateLeadTimeReminders,
+  formatGentleReminder,
+  listIntelTasks,
+  scanForTasksAndDeadlines,
+  updateIntelTaskStatus,
+} from "./proactive_tasks.mjs";
+import {
+  captureScreenJpeg,
+  checkScreenInputTrusted,
+  executeMacVoiceAction,
+  sendScreenInput,
+  startScreenStream,
+} from "./mac_bridge.mjs";
+import {
+  addTaskLog,
+  appendMessage,
+  decideApproval,
+  getOrCreateHubToken,
+  loadState,
+  setMode,
+} from "./store.mjs";
+import {
+  getVaultStats,
+  saveMemoryNote,
+  searchVault,
+  syncChromeBookmarks,
+} from "../second-brain/vault.mjs";
+import {
+  importWhatsAppExport,
+  importYouTubeLinks,
+  runVaultImporter,
+} from "../second-brain/importers.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.join(__dirname, "public");
+const HOST = process.env.JARVIS_HUB_HOST || "127.0.0.1";
+const PORT = Number(process.env.JARVIS_HUB_PORT || 8787);
+const HUB_TOKEN = getOrCreateHubToken();
+
+const sseClients = new Set();
+
+function broadcast(event, data) {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of sseClients) {
+    try {
+      res.write(payload);
+    } catch {
+      sseClients.delete(res);
+    }
+  }
+}
+
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > 1024 * 1024) {
+      throw new Error("Payload too large");
+    }
+    chunks.push(chunk);
+  }
+  const text = Buffer.concat(chunks).toString("utf8");
+  return text ? JSON.parse(text) : {};
+}
+
+function isAuthorized(req, urlObj) {
+  const auth = req.headers.authorization || "";
+  if (auth.startsWith("Bearer ") && auth.slice(7).trim() === HUB_TOKEN) {
+    return true;
+  }
+  const qToken = urlObj.searchParams.get("token");
+  return qToken === HUB_TOKEN;
+}
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+};
+
+function serveStatic(res, reqPath) {
+  const clean = reqPath === "/" ? "index.html" : reqPath.replace(/^\/+/, "");
+  const resolved = path.resolve(PUBLIC_DIR, clean);
+  if (!resolved.startsWith(PUBLIC_DIR) || !fs.existsSync(resolved)) {
+    res.writeHead(404, { "Content-Type": "text/plain" });
+    res.end("Not found");
+    return;
+  }
+  const ext = path.extname(resolved);
+  res.writeHead(200, {
+    "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+    "Cache-Control": "no-store",
+  });
+  fs.createReadStream(resolved).pipe(res);
+}
+
+const server = http.createServer(async (req, res) => {
+  const urlObj = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  const pathname = urlObj.pathname;
+
+  if (pathname === "/health") {
+    res.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+    });
+    return res.end(JSON.stringify({ ok: true, service: "jarvis-hub", port: PORT }));
+  }
+
+  if (!pathname.startsWith("/api/")) {
+    return serveStatic(res, pathname);
+  }
+
+  if (!isAuthorized(req, urlObj)) {
+    return sendJson(res, 401, { error: "Unauthorized — valid token required" });
+  }
+
+  try {
+    if (req.method === "GET" && pathname === "/api/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      res.write(`event: connected\ndata: {"ok":true}\n\n`);
+      sseClients.add(res);
+      req.on("close", () => sseClients.delete(res));
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/state") {
+      return sendJson(res, 200, {
+        ...loadState(),
+        vault: getVaultStats(),
+      });
+    }
+
+    if (req.method === "GET" && pathname === "/api/mobile-info") {
+      let tailscaleLoggedIn = false;
+      let dnsName = "";
+      let tailscaleIp = "";
+      try {
+        const { stdout } = await execFileAsync("tailscale", ["status", "--json"], {
+          timeout: 4000,
+        });
+        const ts = JSON.parse(stdout);
+        tailscaleLoggedIn = ts.BackendState === "Running";
+        dnsName = (ts.Self?.DNSName || "").replace(/\.$/, "");
+        tailscaleIp = ts.Self?.TailscaleIPs?.[0] || "";
+      } catch {
+        // Tailscale not logged in or unreachable
+      }
+      const httpsUrl = dnsName
+        ? `https://${dnsName}/?token=${encodeURIComponent(HUB_TOKEN)}`
+        : "";
+      return sendJson(res, 200, {
+        tailscaleLoggedIn,
+        dnsName,
+        tailscaleIp,
+        httpsUrl,
+      });
+    }
+
+    if (req.method === "POST" && pathname === "/api/mode") {
+      const { mode } = await readJsonBody(req);
+      const updated = setMode(mode);
+      broadcast("state", updated);
+      return sendJson(res, 200, updated);
+    }
+
+    if (req.method === "POST" && pathname === "/api/chat") {
+      const { prompt, seeScreen = false } = await readJsonBody(req);
+      if (!prompt || !String(prompt).trim()) {
+        return sendJson(res, 400, { error: "prompt is required" });
+      }
+      const result = await handleUserPrompt(prompt, { seeScreen: Boolean(seeScreen) });
+      broadcast("state", loadState());
+      return sendJson(res, 200, result);
+    }
+
+    if (req.method === "GET" && pathname === "/api/laptop/profile") {
+      return sendJson(res, 200, await getCachedLaptopProfile());
+    }
+
+    if (req.method === "POST" && pathname === "/api/laptop/scan") {
+      return sendJson(res, 200, await scanLaptopProfile({ saveToVault: true }));
+    }
+
+    if (req.method === "POST" && pathname.startsWith("/api/approvals/")) {
+      const parts = pathname.split("/");
+      const id = parts[3];
+      const { decision } = await readJsonBody(req);
+      const item = decideApproval(id, decision);
+      if (!item) return sendJson(res, 404, { error: "Approval item not found" });
+
+      let execRes = null;
+      if (decision === "approved") {
+        execRes = await executeApprovedPayload(item);
+      }
+      addTaskLog({
+        title: `Approval ${decision}: #${item.id}`,
+        status: decision === "approved" ? "done" : "cancelled",
+        detail: execRes?.detail || item.summary,
+        agent: "safety-gate",
+      });
+      appendMessage({
+        role: "assistant",
+        text:
+          decision === "approved"
+            ? execRes?.detail || `Approved #${item.id}: "${item.summary}" (ready for channel dispatch).`
+            : `Rejected #${item.id}: "${item.summary}". Nothing was sent.`,
+        model: "safety-gate",
+      });
+      broadcast("state", loadState());
+      return sendJson(res, 200, { ok: true, item, execRes });
+    }
+
+    if (req.method === "GET" && pathname === "/api/screen.jpg") {
+      try {
+        const jpg = await captureScreenJpeg(1280);
+        res.writeHead(200, {
+          "Content-Type": "image/jpeg",
+          "Cache-Control": "no-store",
+        });
+        return res.end(jpg);
+      } catch (err) {
+        return sendJson(res, 503, {
+          error: "Screen capture unavailable (grant Screen Recording permission to Terminal/Node if needed)",
+          detail: err.message,
+        });
+      }
+    }
+
+    if (req.method === "GET" && pathname === "/api/screen/status") {
+      const status = await checkScreenInputTrusted();
+      return sendJson(res, 200, { ok: true, status });
+    }
+
+    if (req.method === "POST" && pathname === "/api/screen/input") {
+      const payload = await readJsonBody(req);
+      const result = await sendScreenInput(payload);
+      return sendJson(res, 200, result);
+    }
+
+    if (req.method === "POST" && pathname === "/api/mac/action") {
+      const { command } = await readJsonBody(req);
+      const result = await executeMacVoiceAction(String(command || ""));
+      return sendJson(res, 200, result);
+    }
+
+    if (req.method === "GET" && pathname === "/api/vault/search") {
+      const q = urlObj.searchParams.get("q") || "";
+      return sendJson(res, 200, {
+        vault: getVaultStats(),
+        results: q ? searchVault(q) : [],
+      });
+    }
+
+    if (req.method === "POST" && pathname === "/api/vault/note") {
+      const { title, body, folder, tags } = await readJsonBody(req);
+      if (!title || !body) {
+        return sendJson(res, 400, { error: "title and body required" });
+      }
+      const saved = saveMemoryNote({ title, body, folder, tags });
+      return sendJson(res, 200, { ok: true, saved });
+    }
+
+    if (req.method === "POST" && pathname === "/api/vault/sync-chrome") {
+      return sendJson(res, 200, syncChromeBookmarks());
+    }
+
+    if (req.method === "POST" && pathname === "/api/vault/import-whatsapp") {
+      const { filePath, chatName } = await readJsonBody(req);
+      if (!filePath) return sendJson(res, 400, { error: "filePath is required" });
+      return sendJson(res, 200, importWhatsAppExport(String(filePath), String(chatName || "")));
+    }
+
+    if (req.method === "POST" && pathname === "/api/vault/import-youtube") {
+      const { entries } = await readJsonBody(req);
+      return sendJson(res, 200, importYouTubeLinks(entries));
+    }
+
+    if (req.method === "POST" && pathname === "/api/vault/import") {
+      const body = await readJsonBody(req);
+      const result = await runVaultImporter(body);
+      return sendJson(res, 200, result);
+    }
+
+    if (req.method === "GET" && pathname === "/api/tasks/intel") {
+      const statusFilter = urlObj.searchParams.get("status") || "";
+      return sendJson(res, 200, listIntelTasks(statusFilter));
+    }
+
+    if (req.method === "POST" && pathname === "/api/tasks/intel/scan") {
+      const body = await readJsonBody(req);
+      const resScan = await scanForTasksAndDeadlines({
+        includeGmail: body.includeGmail !== false,
+      });
+      if ((resScan.dueReminders || []).length > 0) {
+        const st = loadState();
+        const isSilent = st.mode === "class" || st.mode === "meeting" || st.mode === "night";
+        appendMessage({
+          role: "assistant",
+          text: resScan.reminderText,
+          model: "task-radar",
+          mode: st.mode,
+          silent: isSilent,
+        });
+        broadcast("state", loadState());
+      }
+      return sendJson(res, 200, resScan);
+    }
+
+    const intelMatch = pathname.match(/^\/api\/tasks\/intel\/([^/]+)\/status$/);
+    if (req.method === "POST" && intelMatch) {
+      const { status } = await readJsonBody(req);
+      const updated = updateIntelTaskStatus(intelMatch[1], String(status || ""));
+      return sendJson(res, updated.ok ? 200 : 400, updated);
+    }
+
+    if (req.method === "GET" && pathname === "/api/agents/status") {
+      return sendJson(res, 200, await getAgentBridgeStatus());
+    }
+
+    if (req.method === "POST" && pathname === "/api/agents/delegate") {
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, await delegateToExternalAgent(body));
+    }
+
+    if (req.method === "GET" && pathname === "/api/overnight/queue") {
+      return sendJson(res, 200, listOvernightTasks());
+    }
+
+    if (req.method === "POST" && pathname === "/api/overnight/queue") {
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, enqueueOvernightTask(body));
+    }
+
+    if (req.method === "POST" && pathname === "/api/overnight/run-next") {
+      return sendJson(res, 200, await runNextOvernightTask());
+    }
+
+    if (req.method === "POST" && pathname === "/api/briefing/morning") {
+      const body = await readJsonBody(req);
+      const brief = await buildMorningBriefing();
+      let telegram = null;
+      if (body.sendTelegram) {
+        telegram = await deliverTelegramBriefing(brief.briefing);
+      }
+      return sendJson(res, 200, { ...brief, telegram });
+    }
+
+    if (req.method === "GET" && pathname === "/api/creative/status") {
+      return sendJson(res, 200, await getCreativeConnectorsStatus());
+    }
+
+    if (req.method === "POST" && pathname === "/api/creative/endpoints") {
+      const body = await readJsonBody(req);
+      const saved = saveCreativeEndpoints(body);
+      return sendJson(res, saved.ok ? 200 : 400, saved);
+    }
+
+    if (req.method === "POST" && pathname === "/api/creative/run") {
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, await runCreativeAction(body));
+    }
+
+    if (req.method === "GET" && pathname === "/api/config/ai-keys") {
+      return sendJson(res, 200, getAiKeysStatus());
+    }
+
+    if (req.method === "POST" && pathname === "/api/config/ai-keys") {
+      const payload = await readJsonBody(req);
+      const status = saveAiKeys(payload || {});
+      return sendJson(res, 200, { ok: true, ...status });
+    }
+
+    if (req.method === "POST" && pathname === "/api/config/omniroute-key") {
+      const { apiKey } = await readJsonBody(req);
+      if (!apiKey || !String(apiKey).trim()) {
+        return sendJson(res, 400, { error: "apiKey is required" });
+      }
+      const status = saveAiKeys({ omniroute: String(apiKey).trim() });
+      return sendJson(res, 200, { ok: true, ...status });
+    }
+
+    if (req.method === "POST" && pathname === "/api/tts") {
+      const { text, voice = "am_fenrir", speed = 1.0 } = await readJsonBody(req);
+      if (!text || !String(text).trim()) {
+        return sendJson(res, 400, { error: "text is required" });
+      }
+      const ttsUrl = process.env.JARVIS_TTS_URL || "http://127.0.0.1:8788/tts";
+      const ttsResp = await fetch(ttsUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: String(text), voice, speed }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!ttsResp.ok) {
+        return sendJson(res, 502, { error: `Kokoro TTS error HTTP ${ttsResp.status}` });
+      }
+      const wav = Buffer.from(await ttsResp.arrayBuffer());
+      res.writeHead(200, {
+        "Content-Type": "audio/wav",
+        "Cache-Control": "no-store",
+        "Content-Length": String(wav.length),
+      });
+      return res.end(wav);
+    }
+
+    if (req.method === "POST" && pathname === "/api/stt") {
+      const chunks = [];
+      let total = 0;
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > 4 * 1024 * 1024) {
+          return sendJson(res, 413, { error: "Audio clip too large" });
+        }
+        chunks.push(chunk);
+      }
+      const audioBuf = Buffer.concat(chunks);
+      if (audioBuf.length === 0) {
+        return sendJson(res, 400, { error: "Empty audio body" });
+      }
+      const sttUrl = process.env.JARVIS_STT_URL || "http://127.0.0.1:8788/stt";
+      const sttResp = await fetch(sttUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": req.headers["content-type"] || "audio/webm",
+        },
+        body: audioBuf,
+        signal: AbortSignal.timeout(15000),
+      });
+      const data = await sttResp.json();
+      return sendJson(res, sttResp.status, data);
+    }
+
+    return sendJson(res, 404, { error: "Unknown API route" });
+  } catch (err) {
+    return sendJson(res, 500, { error: err.message });
+  }
+});
+
+function decodeWsFrames(buffer) {
+  const messages = [];
+  let offset = 0;
+  while (offset + 2 <= buffer.length) {
+    const opcode = buffer[offset] & 0x0f;
+    const masked = (buffer[offset + 1] & 0x80) !== 0;
+    let len = buffer[offset + 1] & 0x7f;
+    let pos = offset + 2;
+    if (len === 126) {
+      if (pos + 2 > buffer.length) break;
+      len = buffer.readUInt16BE(pos);
+      pos += 2;
+    } else if (len === 127) {
+      break;
+    }
+    const maskLen = masked ? 4 : 0;
+    if (pos + maskLen + len > buffer.length) break;
+    let payload = buffer.subarray(pos + maskLen, pos + maskLen + len);
+    if (masked) {
+      const mask = buffer.subarray(pos, pos + 4);
+      const out = Buffer.allocUnsafe(len);
+      for (let i = 0; i < len; i++) out[i] = payload[i] ^ mask[i % 4];
+      payload = out;
+    }
+    offset = pos + maskLen + len;
+    if (opcode === 0x8) return { messages, rest: Buffer.alloc(0), closed: true };
+    if (opcode === 0x1) messages.push(payload.toString("utf8"));
+  }
+  return { messages, rest: buffer.subarray(offset), closed: false };
+}
+
+function encodeWsBinaryFrame(payload) {
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.from([0x82, len]);
+  } else if (len < 65536) {
+    header = Buffer.allocUnsafe(4);
+    header[0] = 0x82;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.allocUnsafe(10);
+    header[0] = 0x82;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+const screenWsClients = new Map();
+let stopFfmpegStream = null;
+let latestScreenPacket = null;
+let latestScreenSeq = 0;
+
+function sendLatestToClient(sock, clientState) {
+  if (!clientState.ready || !latestScreenPacket || clientState.lastSeq === latestScreenSeq) {
+    return;
+  }
+  if (sock.destroyed || !sock.writable) {
+    screenWsClients.delete(sock);
+    return;
+  }
+  clientState.ready = false;
+  clientState.lastSeq = latestScreenSeq;
+  sock.write(latestScreenPacket);
+}
+
+function broadcastScreenFrame(jpegBuf) {
+  latestScreenSeq += 1;
+  latestScreenPacket = encodeWsBinaryFrame(jpegBuf);
+  for (const [sock, clientState] of screenWsClients) {
+    sendLatestToClient(sock, clientState);
+  }
+}
+
+function attachScreenClient(sock) {
+  const clientState = { ready: true, lastSeq: 0 };
+  screenWsClients.set(sock, clientState);
+  if (!stopFfmpegStream) {
+    stopFfmpegStream = startScreenStream(broadcastScreenFrame);
+  } else if (latestScreenPacket) {
+    sendLatestToClient(sock, clientState);
+  }
+  let buf = Buffer.alloc(0);
+  sock.on("data", (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    const parsed = decodeWsFrames(buf);
+    buf = parsed.rest;
+    if (parsed.closed) {
+      sock.end();
+      return;
+    }
+    for (const msg of parsed.messages) {
+      if (msg === "next") {
+        clientState.ready = true;
+        sendLatestToClient(sock, clientState);
+      } else if (msg === "quality:hd") {
+        stopFfmpegStream?.setQuality?.(1440, 72);
+      } else if (msg === "quality:crisp") {
+        stopFfmpegStream?.setQuality?.(1024, 58);
+      } else if (msg === "quality:fast") {
+        stopFfmpegStream?.setQuality?.(760, 42);
+      }
+    }
+  });
+  const cleanup = () => {
+    screenWsClients.delete(sock);
+    if (screenWsClients.size === 0 && stopFfmpegStream) {
+      stopFfmpegStream();
+      stopFfmpegStream = null;
+      latestScreenPacket = null;
+    }
+  };
+  sock.on("close", cleanup);
+  sock.on("error", cleanup);
+}
+
+server.on("upgrade", (req, socket) => {
+  const urlObj = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  const isInput = urlObj.pathname === "/ws/input";
+  const isScreen = urlObj.pathname === "/ws/screen";
+  if ((!isInput && !isScreen) || !isAuthorized(req, urlObj)) {
+    socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  const key = req.headers["sec-websocket-key"];
+  if (!key) {
+    socket.destroy();
+    return;
+  }
+  const accept = crypto
+    .createHash("sha1")
+    .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    .digest("base64");
+  socket.write(
+    [
+      "HTTP/1.1 101 Switching Protocols",
+      "Upgrade: websocket",
+      "Connection: Upgrade",
+      `Sec-WebSocket-Accept: ${accept}`,
+      "\r\n",
+    ].join("\r\n")
+  );
+
+  if (isScreen) {
+    attachScreenClient(socket);
+    return;
+  }
+
+  let buf = Buffer.alloc(0);
+  socket.on("data", (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    const parsed = decodeWsFrames(buf);
+    buf = parsed.rest;
+    if (parsed.closed) {
+      socket.end();
+      return;
+    }
+    for (const msg of parsed.messages) {
+      try {
+        const payload = JSON.parse(msg);
+        sendScreenInput(payload).catch(() => {});
+      } catch {}
+    }
+  });
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`jarvis-hub listening at http://${HOST}:${PORT}`);
+  console.log(`Auth token file: ~/.jarvis/hub-token`);
+});
+
+const stopTelegramPoller = startTelegramBotPoller();
+const stopAutopilot = startAutopilotScheduler();
+
+// Urgent dynamic deadline checkpoint tick every 5 mins (fires <= 6h dynamic intervals on time)
+setInterval(() => {
+  try {
+    const dueReminders = evaluateLeadTimeReminders();
+    if (dueReminders.length > 0) {
+      const openTasks = listIntelTasks("open").tasks || [];
+      const st = loadState();
+      const isSilent = st.mode === "class" || st.mode === "meeting" || st.mode === "night";
+      appendMessage({
+        role: "assistant",
+        text: formatGentleReminder(openTasks, dueReminders),
+        model: "task-radar",
+        mode: st.mode,
+        silent: isSilent,
+      });
+      broadcast("state", loadState());
+    }
+  } catch {}
+}, 5 * 60_000).unref();
+
+// Gentle 30-min WhatsApp Task & Deadline Radar (respects silent modes; never auto-runs tasks)
+setInterval(async () => {
+  try {
+    const resScan = await scanForTasksAndDeadlines({ includeGmail: false });
+    if ((resScan.dueReminders || []).length > 0) {
+      const st = loadState();
+      const isSilent = st.mode === "class" || st.mode === "meeting" || st.mode === "night";
+      appendMessage({
+        role: "assistant",
+        text: resScan.reminderText,
+        model: "task-radar",
+        mode: st.mode,
+        silent: isSilent,
+      });
+      broadcast("state", loadState());
+    }
+  } catch {}
+}, 30 * 60_000).unref();
+
+function shutdownCleanly() {
+  stopTelegramPoller();
+  stopAutopilot();
+  if (stopFfmpegStream) {
+    stopFfmpegStream();
+    stopFfmpegStream = null;
+  }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 500);
+}
+
+process.on("SIGTERM", shutdownCleanly);
+process.on("SIGINT", shutdownCleanly);

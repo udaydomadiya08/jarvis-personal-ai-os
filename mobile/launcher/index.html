@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#090b10" />
+    <title>JARVIS OS</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <style>
+      body {
+        margin: 0; min-height: 100vh; background: #090b10; color: #eef2ff;
+        font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+        display: flex; align-items: center; justify-content: center; padding: 20px;
+      }
+      .card {
+        background: #121622; border: 1px solid #263047; border-radius: 16px;
+        padding: 24px; max-width: 380px; width: 100%; text-align: center;
+      }
+      input, button {
+        width: 100%; box-sizing: border-box; padding: 12px; border-radius: 10px;
+        border: 1px solid #2c3852; background: #0b0f19; color: #eef2ff; font-size: 15px;
+      }
+      button {
+        margin-top: 10px; background: #4f8cff; border: none; font-weight: 600; cursor: pointer;
+      }
+      p { color: #93a1c2; font-size: 14px; line-height: 1.5; }
+      .hidden { display: none; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h2>JARVIS OS</h2>
+      <p id="status">Connecting to your Mac...</p>
+      <form id="tokenForm" class="hidden">
+        <p>One-time setup: paste your Mac <code>~/.jarvis/hub-token</code> (stored only on this phone):</p>
+        <input id="tokenInput" type="password" placeholder="Paste hub-token..." required />
+        <button type="submit">Save &amp; Connect</button>
+      </form>
+      <button id="retryBtn" class="hidden" type="button">Retry Connection</button>
+    </div>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const qFeed = params.get("feed");
+      if (qFeed && qFeed.trim()) {
+        localStorage.setItem("jarvis_launcher_feed", qFeed.trim());
+      }
+      const GIST_FEED =
+        localStorage.getItem("jarvis_launcher_feed") ||
+        "https://gist.githubusercontent.com/YOUR_GITHUB_USER/YOUR_GIST_ID/raw/tunnel-url";
+      const STORAGE_KEY = "jarvis_launcher_token";
+
+      const qTok = params.get("token");
+      if (qTok && qTok.trim()) {
+        localStorage.setItem(STORAGE_KEY, qTok.trim());
+        history.replaceState({}, "", location.pathname);
+      }
+
+      const statusEl = document.getElementById("status");
+      const tokenForm = document.getElementById("tokenForm");
+      const retryBtn = document.getElementById("retryBtn");
+
+      async function launch() {
+        const tok = localStorage.getItem(STORAGE_KEY) || "";
+        if (!tok) {
+          statusEl.textContent = "Sign-in token needed once.";
+          tokenForm.classList.remove("hidden");
+          return;
+        }
+        tokenForm.classList.add("hidden");
+        retryBtn.classList.add("hidden");
+        statusEl.textContent = "Finding your live Mac tunnel...";
+        try {
+          const r = await fetch(`${GIST_FEED}?t=${Date.now()}`, { cache: "no-store" });
+          const target = (await r.text()).trim().replace(/\/+$/, "");
+          if (!target.startsWith("https://")) {
+            throw new Error("Invalid tunnel URL");
+          }
+          statusEl.textContent = "Waking JARVIS Hub...";
+          const h = await fetch(`${target}/health`, { cache: "no-store" }).catch(() => null);
+          if (!h || !h.ok) {
+            statusEl.textContent =
+              "Your Mac looks asleep or offline. Open your MacBook and tap Retry.";
+            retryBtn.classList.remove("hidden");
+            return;
+          }
+          location.replace(`${target}/?token=${encodeURIComponent(tok)}`);
+        } catch (err) {
+          statusEl.textContent = `Could not reach launcher feed (${err.message}).`;
+          retryBtn.classList.remove("hidden");
+        }
+      }
+
+      tokenForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const val = document.getElementById("tokenInput").value.trim();
+        if (!val) return;
+        localStorage.setItem(STORAGE_KEY, val);
+        launch();
+      });
+      retryBtn.addEventListener("click", launch);
+      launch();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,194 @@
+const DEFAULT_GIST_ID = "";
+
+const SUGGEST_TEXT = [
+  "Jarvis 24/7 Cloud Suggestions:",
+  "• /status — Check if MacBook Hub is online or asleep",
+  "• /tasks — Open WhatsApp & Gmail deadlines (when Mac online)",
+  "• /briefing — Morning briefing now",
+  "• /lock — Lock Mac screen (when Mac online)",
+  "• /approve <id> or /reject <id>",
+  "• Or ask anything — answered by Mac Hub when awake, or Cloud Gemini when asleep!",
+].join("\n");
+
+async function resolveMacHubUrl(env) {
+  const gistId = env?.JARVIS_GIST_ID || DEFAULT_GIST_ID;
+  if (!gistId) return "";
+  try {
+    const resp = await fetch(`https://api.github.com/gists/${gistId}`, {
+      headers: { "User-Agent": "jarvis-cf-worker" },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!resp.ok) return "";
+    const gist = await resp.json();
+    const raw = (
+      gist?.files?.["tunnel-url"]?.content ||
+      gist?.files?.["jarvis-url.txt"]?.content ||
+      Object.values(gist?.files || {})[0]?.content ||
+      ""
+    ).trim();
+    return /^https:\/\//i.test(raw) ? raw.replace(/\/+$/, "") : "";
+  } catch {
+    return "";
+  }
+}
+
+async function tryForwardToMac(promptText, env) {
+  if (!env.JARVIS_HUB_TOKEN) return null;
+  const macUrl = await resolveMacHubUrl(env);
+  if (!macUrl) return null;
+  try {
+    const h = await fetch(`${macUrl}/health`, { signal: AbortSignal.timeout(3500) });
+    if (!h.ok) return null;
+    const chat = await fetch(`${macUrl}/api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-jarvis-token": env.JARVIS_HUB_TOKEN,
+      },
+      body: JSON.stringify({ prompt: promptText, seeScreen: false }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!chat.ok) return null;
+    const data = await chat.json();
+    let reply = data?.message?.text || "Done on Mac.";
+    if (data?.approval?.id) {
+      reply += `\n\nReply "/approve ${data.approval.id}" or "/reject ${data.approval.id}".`;
+    }
+    return reply;
+  } catch {
+    return null;
+  }
+}
+
+async function askGeminiCloud(promptText, env) {
+  if (!env.GEMINI_API_KEY) return null;
+  const models = [
+    "gemini-3.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
+  ];
+  for (const model of models) {
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+          env.GEMINI_API_KEY
+        )}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: promptText }] }],
+          }),
+          signal: AbortSignal.timeout(12_000),
+        }
+      );
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (text) return text;
+    } catch {}
+  }
+  return null;
+}
+
+async function sendTelegram(chatId, text, env) {
+  if (!env.TELEGRAM_BOT_TOKEN || !chatId || !text) return;
+  await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, text: String(text).slice(0, 3900) }),
+  }).catch(() => {});
+}
+
+async function processMessage(msg, env) {
+  const chatId = String(msg?.chat?.id || "");
+  const text = String(msg?.text || "").trim();
+  if (!chatId || !text) return;
+  if (env.TELEGRAM_CHAT_ID && chatId !== String(env.TELEGRAM_CHAT_ID)) return;
+
+  const lower = text.toLowerCase();
+  if (lower === "/start" || lower === "/help" || lower === "/suggest" || lower === "suggest") {
+    return sendTelegram(chatId, SUGGEST_TEXT, env);
+  }
+  if (lower === "/status") {
+    const macUrl = await resolveMacHubUrl(env);
+    const online = macUrl
+      ? await fetch(`${macUrl}/health`, { signal: AbortSignal.timeout(3500) })
+          .then((r) => r.ok)
+          .catch(() => false)
+      : false;
+    return sendTelegram(
+      chatId,
+      online
+        ? "MacBook Hub: ONLINE (full WhatsApp/Gmail/Chrome/Mac control active)"
+        : "MacBook Hub: OFFLINE/ASLEEP (24/7 Cloud Gemini mode active)",
+      env
+    );
+  }
+
+  const normalized = text.replace(/^\/(approve|reject)\s+/i, "$1 ");
+  const macReply = await tryForwardToMac(normalized, env);
+  if (macReply) {
+    return sendTelegram(chatId, macReply, env);
+  }
+  const cloudReply = await askGeminiCloud(
+    `You are Jarvis, Uday's 24/7 Cloud AI assistant (MacBook is currently asleep/offline). Answer concisely:\n\n${text}`,
+    env
+  );
+  return sendTelegram(
+    chatId,
+    cloudReply ? `☁️ (Mac asleep) ${cloudReply}` : "☁️ (Mac asleep) Cloud AI is temporarily busy (503) — try again in a moment.",
+    env
+  );
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/") {
+      return Response.json({ ok: true, service: "jarvis-cf-worker" });
+    }
+    if (request.method === "POST" && url.pathname === "/webhook") {
+      if (
+        env.TELEGRAM_WEBHOOK_SECRET &&
+        request.headers.get("x-telegram-bot-api-secret-token") !== env.TELEGRAM_WEBHOOK_SECRET
+      ) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      const update = await request.json().catch(() => null);
+      if (update?.message) {
+        ctx.waitUntil(processMessage(update.message, env));
+      }
+      return Response.json({ ok: true });
+    }
+    if (request.method === "POST" && url.pathname === "/nirma-email") {
+      if (
+        env.TELEGRAM_WEBHOOK_SECRET &&
+        request.headers.get("x-nirma-secret") !== env.TELEGRAM_WEBHOOK_SECRET
+      ) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      const email = await request.json().catch(() => null);
+      if (email && (email.subject || email.snippet)) {
+        ctx.waitUntil(
+          (async () => {
+            const prompt = `Analyze this university/important email.\nFrom: ${email.sender || "Unknown"}\nSubject: ${email.subject || ""}\nBody: ${String(email.snippet || "").slice(0, 800)}\nDate: ${email.date || ""}\n\nIf this has an assignment, exam, deadline, form, or important action, reply in 2 crisp lines starting with "🎓 Email Alert:" including the deadline. If it is spam/newsletter/trivial, reply ONLY "SKIP".`;
+            let verdict = await askGeminiCloud(prompt, env);
+            if (!verdict) {
+              const combined = `${email.subject || ""} ${email.snippet || ""}`;
+              if (/\b(assignment|deadline|exam|viva|submission|due|quiz|lab|urgent|important|schedule|tomorrow)\b/i.test(combined)) {
+                verdict = `🎓 Nirma Email Alert:\nFrom: ${email.sender || "Nirma"}\nSubject: ${email.subject || "(no subject)"}`;
+              }
+            }
+            if (verdict && !/^SKIP\b/i.test(verdict.trim())) {
+              await sendTelegram(env.TELEGRAM_CHAT_ID, verdict, env);
+            }
+          })()
+        );
+      }
+      return Response.json({ ok: true });
+    }
+    return new Response("Not Found", { status: 404 });
+  },
+};

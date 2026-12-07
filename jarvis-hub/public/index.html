@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=5, user-scalable=yes"
+    />
+    <title>JARVIS — Personal AI OS</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/styles.css?v=23" />
+  </head>
+  <body>
+    <header>
+      <div class="top-row">
+        <div class="brand">
+          <span class="dot" id="connDot"></span>
+          <span>JARVIS OS</span>
+          <span class="badge" id="vaultBadge">0 notes</span>
+        </div>
+        <div class="row">
+          <button class="pill" id="liveOverlayBtn" style="border-color:#4f8cff;color:#eef2ff;">✦ Live</button>
+          <button class="pill" id="headerJarvisBtn">Jarvis: OFF</button>
+          <button class="pill" id="ttsToggle">Voice: Fenrir</button>
+          <button class="pill" id="reloadAppBtn" title="Reload latest UI">↻</button>
+          <button class="pill" id="authBtn">Token</button>
+        </div>
+      </div>
+      <div class="modes" id="modeBar">
+        <button class="pill" data-mode="normal">Normal</button>
+        <button class="pill silent" data-mode="class">Class (Silent)</button>
+        <button class="pill silent" data-mode="meeting">Meeting</button>
+        <button class="pill" data-mode="focus">Focus</button>
+        <button class="pill" data-mode="night">Night</button>
+      </div>
+    </header>
+
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="voice">Voice</button>
+      <button class="tab-btn" data-tab="screen">Screen</button>
+      <button class="tab-btn" data-tab="approvals">Approvals</button>
+      <button class="tab-btn" data-tab="brain">Brain</button>
+    </nav>
+
+    <main>
+      <section class="panel active" id="tab-voice">
+        <div class="messages" id="messages"></div>
+        <div class="chips">
+          <button class="pill quick" data-prompt="What happened while I was in class?">Class Recap</button>
+          <button class="pill quick" data-prompt="Check my pending tasks and deadlines from WhatsApp and Gmail">📌 Deadlines</button>
+          <button class="pill quick" data-prompt="Check my unread Gmail and summarize important emails">📬 Gmail Triage</button>
+          <button class="pill quick" data-prompt="Check my latest WhatsApp messages and summarize">💬 WhatsApp Triage</button>
+          <button class="pill quick" data-prompt="Scan my WhatsApp and Gmail for pending tasks or deadlines">📌 Deadlines</button>
+          <button class="pill quick" data-prompt="Scan my recent attachments and summarize the latest document">📎 Attachments</button>
+          <button class="pill quick" data-prompt="Open YouTube">Open YouTube</button>
+          <button class="pill quick" data-prompt="Scroll down">Scroll Down</button>
+          <button class="pill quick" data-prompt="Sync Chrome bookmarks">Sync Bookmarks</button>
+        </div>
+        <form class="composer" id="chatForm">
+          <button type="button" class="btn secondary mic" id="micBtn">Speak</button>
+          <button type="button" class="btn secondary" id="handsFreeBtn">Hands-Free: OFF</button>
+          <input type="text" id="promptInput" placeholder="Speak or type command..." autocomplete="off" />
+          <button type="submit" class="btn">Send</button>
+        </form>
+      </section>
+
+      <section class="panel" id="tab-screen">
+        <div class="card screen-controls">
+          <div class="row">
+            <button class="btn" id="fullscreenBtn">⛶ Fullscreen</button>
+            <button class="btn secondary" id="gestureModeBtn">Tap: Click</button>
+            <button class="btn secondary" id="qualityBtn">Crisp</button>
+            <button class="btn secondary" id="zoomInBtn">+</button>
+            <button class="btn secondary" id="zoomOutBtn">-</button>
+            <button class="btn secondary" id="zoomResetBtn">Fit</button>
+            <button class="btn secondary" id="kbToggleBtn">⌨ Keys</button>
+            <button class="btn secondary special-key" data-key="ToggleDock">Dock</button>
+            <button class="btn secondary special-key" data-key="MissionControl">3↑</button>
+            <button class="btn secondary" id="streamToggleBtn">Live: ON</button>
+            <button class="btn secondary mic" id="screenMicBtn">Speak</button>
+            <button class="btn secondary" id="moreControlsBtn">More ▾</button>
+          </div>
+          <div id="moreControlsBox" class="hidden-box">
+            <div class="row">
+              <button class="btn secondary" id="screenRefreshBtn">Refresh</button>
+              <button class="btn secondary" id="dockBtn">Hover Dock</button>
+              <button class="btn secondary special-key" data-key="Spotlight">Spotlight</button>
+              <button class="btn secondary special-key" data-key="AppExpose">3↓ Windows</button>
+              <button class="btn secondary special-key" data-key="SpaceLeft">3← Space</button>
+              <button class="btn secondary special-key" data-key="SpaceRight">3→ Space</button>
+              <button class="btn secondary special-key" data-key="BrowserBack">2← Back</button>
+              <button class="btn secondary special-key" data-key="BrowserForward">2→ Fwd</button>
+              <button class="btn secondary mac-act" data-cmd="scroll down">Scroll ↓</button>
+              <button class="btn secondary mac-act" data-cmd="scroll up">Scroll ↑</button>
+              <button class="btn secondary mac-act" data-cmd="play video">Play/Pause</button>
+              <button class="btn secondary special-key" data-key="Return">Enter</button>
+              <button class="btn secondary special-key" data-key="BackSpace">Back</button>
+              <button class="btn secondary special-key" data-key="Escape">Esc</button>
+              <button class="btn secondary mac-act" data-cmd="open youtube">YouTube</button>
+            </div>
+            <div class="row" style="margin-top:8px;">
+              <input type="text" id="remoteTypeInput" placeholder="Type onto Mac..." />
+              <button class="btn secondary" id="remoteTypeBtn">Type</button>
+            </div>
+          </div>
+          <div id="screenStatus" class="msg-meta">Tap screen to click · 2-finger pinch to zoom · Trackpad below.</div>
+        </div>
+        <div class="screen-viewport" id="screenViewport">
+          <div class="fs-floating">
+            <button class="btn secondary" id="fsQualityBtn">Crisp</button>
+            <button class="btn secondary" id="fsZoomInBtn">+</button>
+            <button class="btn secondary" id="fsZoomOutBtn">-</button>
+            <button class="btn secondary" id="fsZoomResetBtn">Fit</button>
+            <button class="btn secondary" id="fsKbToggleBtn">⌨</button>
+            <button class="btn secondary special-key" data-key="ToggleDock">Dock</button>
+            <button class="btn secondary special-key" data-key="MissionControl">3↑</button>
+            <button class="btn secondary" id="toggleFsPadBtn">Pad: ON</button>
+            <button class="btn secondary" id="fsJarvisBtn">Jarvis: OFF</button>
+            <button class="btn secondary mic" id="fsMicBtn">Speak</button>
+            <button class="btn" id="exitFullscreenBtn" style="background:#ef4444;">✕ Exit</button>
+          </div>
+          <img id="screenImg" alt="Live Mac screen preview" />
+        </div>
+        <div id="kbDrawer" class="kb-drawer hidden-box">
+          <form class="row" id="kbForm">
+            <input type="text" id="kbInput" placeholder="Type text to Mac (Enter sends)..." autocomplete="off" />
+            <button type="submit" class="btn">Type</button>
+            <button type="button" class="btn secondary" id="kbCloseBtn">✕</button>
+          </form>
+          <div class="row" style="margin-top:6px;">
+            <button type="button" class="btn secondary special-key" data-key="Return">↵ Enter</button>
+            <button type="button" class="btn secondary special-key" data-key="BackSpace">⌫ Back</button>
+            <button type="button" class="btn secondary special-key" data-key="Space">Space</button>
+            <button type="button" class="btn secondary special-key" data-key="Tab">⇥ Tab</button>
+            <button type="button" class="btn secondary special-key" data-key="Escape">Esc</button>
+            <button type="button" class="btn secondary special-key" data-key="CmdA">⌘A</button>
+            <button type="button" class="btn secondary special-key" data-key="CmdC">⌘C</button>
+            <button type="button" class="btn secondary special-key" data-key="CmdV">⌘V</button>
+            <button type="button" class="btn secondary special-key" data-key="CmdW">⌘W</button>
+          </div>
+        </div>
+        <div id="trackpad" class="trackpad">
+          Mac Trackpad: 1-finger move/tap · 2-finger scroll · 3-finger swipe
+        </div>
+      </section>
+
+      <section class="panel" id="tab-approvals">
+        <div id="approvalsList" class="card">No pending approvals.</div>
+        <div class="card">
+          <div class="row" style="justify-content:space-between;align-items:center;">
+            <strong>Detected Deadlines &amp; Tasks (WhatsApp / Gmail)</strong>
+            <button class="btn secondary" id="scanIntelTasksBtn">Scan Now</button>
+          </div>
+          <div id="intelTasksList" class="msg-meta" style="margin-top:8px;">Tap "Scan Now" to check WhatsApp &amp; Gmail for tasks/deadlines.</div>
+        </div>
+        <div class="card">
+          <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong>Task &amp; Deadline Radar (WhatsApp / Gmail)</strong>
+            <button class="btn secondary" id="scanTasksIntelBtn">Scan Now</button>
+          </div>
+          <div id="tasksIntelList">Tap "Scan Now" to detect upcoming assignments &amp; tasks.</div>
+        </div>
+        <div class="card">
+          <strong>Background Activity Log</strong>
+          <div id="tasksList">No tasks logged yet.</div>
+        </div>
+      </section>
+
+      <section class="panel" id="tab-brain">
+        <div class="card">
+          <div class="row">
+            <input type="text" id="vaultSearchInput" placeholder="Search Obsidian Second Brain..." />
+            <button class="btn" id="vaultSearchBtn">Search</button>
+            <button class="btn secondary" id="syncBookmarksBtn">Sync Chrome</button>
+            <button class="btn secondary" id="scanLaptopBtn">Learn Laptop</button>
+          </div>
+          <div id="vaultResults">Enter keywords to search your portable Markdown vault.</div>
+        </div>
+        <div class="card">
+          <strong>AI Brain API Keys (Real Vision &amp; Tools)</strong>
+          <div class="msg-meta" style="margin:6px 0;">
+            Free keys: Google Gemini (<code>aistudio.google.com</code>), Groq (<code>console.groq.com</code>), or OpenRouter (<code>openrouter.ai</code>). Saved <code>0600</code> on your Mac only.
+          </div>
+          <div class="row" style="margin-bottom:6px;">
+            <input type="password" id="geminiKeyInput" placeholder="Google Gemini API Key (AIza...) — Best Vision + Tools" />
+          </div>
+          <div class="row" style="margin-bottom:6px;">
+            <input type="password" id="groqKeyInput" placeholder="Groq API Key (gsk_...) — Optional Ultra-Fast" />
+          </div>
+          <div class="row" style="margin-bottom:6px;">
+            <input type="password" id="openrouterKeyInput" placeholder="OpenRouter API Key (sk-or-...) — Optional :free" />
+          </div>
+          <div class="row">
+            <input type="password" id="omniKeyInput" placeholder="OmniRoute Key (localhost:20128)..." />
+            <button class="btn" id="saveAiKeysBtn">Save AI Keys</button>
+          </div>
+          <div id="aiKeyStatus" class="msg-meta" style="margin-top:6px;">Checking configured AI Brain providers...</div>
+        </div>
+        <div class="card">
+          <strong>Connect Samsung M35 (Tailscale HTTPS)</strong>
+          <div class="row">
+            <button class="btn secondary" id="checkMobileLinkBtn">Check Phone Link</button>
+          </div>
+          <div id="mobileLinkBox" class="msg-meta">Tap to check your private Tailscale HTTPS URL for Android Chrome voice.</div>
+        </div>
+      </section>
+    </main>
+
+    <div id="liveOverlay" class="live-overlay hidden-box">
+      <div class="live-top">
+        <span class="badge">JARVIS LIVE · Fenrir</span>
+        <span id="liveStateBadge" class="badge">Listening...</span>
+      </div>
+      <div class="live-center">
+        <img id="liveScreenPreview" class="live-screen-preview" alt="Live Mac preview" />
+        <button id="liveOrb" class="live-orb listening" type="button" aria-label="Tap to interrupt or talk">
+          <span id="liveOrbIcon">🎙</span>
+        </button>
+        <div id="liveYouText" class="live-caption user">Say anything to Jarvis...</div>
+        <div id="liveAiText" class="live-caption ai">Tap the orb anytime to interrupt.</div>
+        <form class="row" id="liveTypeForm" style="width:min(360px,90vw);">
+          <input type="text" id="liveTypeInput" placeholder="Or type here to talk to Fenrir..." autocomplete="off" />
+          <button type="submit" class="btn">Ask</button>
+        </form>
+      </div>
+      <div class="live-bottom">
+        <button class="btn secondary" id="liveWatchBtn">👁 Screen: ON</button>
+        <button class="btn secondary" id="liveStandbyBtn">🌙 Standby ("Hey Jarvis")</button>
+        <button class="btn secondary" id="liveTestVoiceBtn">🔊 Test Voice</button>
+        <button class="btn secondary" id="liveMuteBtn">Mute Mic</button>
+        <button class="btn secondary" id="liveToScreenBtn">Control Screen</button>
+        <button class="btn" id="liveCloseBtn" style="background:#ef4444;">✕ End Live</button>
+      </div>
+    </div>
+
+    <script type="module" src="/app.js?v=25"></script>
+  </body>
+</html>

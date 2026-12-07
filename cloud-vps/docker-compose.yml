@@ -1,0 +1,36 @@
+# Hardened Oracle Cloud Always Free stack for Project JARVIS.
+# Security baseline: all control planes bind strictly to 127.0.0.1.
+# Access remotely only via Tailscale (tailscale serve) or SSH tunnel.
+
+services:
+  omniroute:
+    image: diegosouzapw/omniroute:latest
+    container_name: jarvis-omniroute
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:20128:20128"
+    environment:
+      - OMNIROUTE_SERVER_HOST=0.0.0.0
+      - REQUIRE_API_KEY=true
+      - INITIAL_PASSWORD=${OMNIROUTE_INITIAL_PASSWORD:-CHANGE_THIS_BEFORE_BOOT}
+      - STORAGE_ENCRYPTION_KEY=${OMNIROUTE_STORAGE_KEY:-CHANGE_THIS_32_BYTE_SECRET}
+    volumes:
+      - omniroute_data:/root/.omniroute
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: jarvis-n8n
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      - N8N_HOST=127.0.0.1
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - TZ=Asia/Kolkata
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+volumes:
+  omniroute_data:
+  n8n_data:
