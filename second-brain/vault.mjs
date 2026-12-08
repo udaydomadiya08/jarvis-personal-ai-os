@@ -15,6 +15,7 @@ const SUBDIRS = [
   "20-Comms",
   "30-Knowledge",
   "40-Logs",
+  "50-Audio-Memory",
 ];
 
 export function getVaultDir() {
@@ -39,6 +40,7 @@ export function ensureVault() {
         "- `20-Comms/` — Triaged Email & WhatsApp summaries",
         "- `30-Knowledge/` — Chrome bookmarks, LinkedIn saves, GitHub notes",
         "- `40-Logs/` — Daily silent/class/overnight Jarvis activity logs",
+        "- `50-Audio-Memory/` — Always-on ambient speech transcripts & live context",
         "",
       ].join("\n"),
       "utf8"

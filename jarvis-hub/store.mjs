@@ -31,10 +31,41 @@ function defaultState() {
   return {
     mode: "normal",
     modeChangedAt: new Date().toISOString(),
+    activeChatId: "default",
+    chats: {
+      default: {
+        id: "default",
+        title: "General",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        rollingSummary: "",
+        messages: [],
+      },
+    },
     messages: [],
     approvals: [],
     tasks: [],
   };
+}
+
+function ensureChatInState(state, chatId = "default", title = null) {
+  if (!state.chats || typeof state.chats !== "object") {
+    state.chats = {};
+  }
+  const cleanId = String(chatId || "default").trim() || "default";
+  if (!state.chats[cleanId]) {
+    state.chats[cleanId] = {
+      id: cleanId,
+      title: title || (cleanId === "default" ? "General" : cleanId),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      rollingSummary: "",
+      messages: [],
+    };
+  } else if (title && state.chats[cleanId].title === cleanId) {
+    state.chats[cleanId].title = title;
+  }
+  return state.chats[cleanId];
 }
 
 export function loadState() {
@@ -70,8 +101,11 @@ export function appendMessage({
   mode = "normal",
   silent = false,
   artifacts = [],
+  chatId = null,
 }) {
   const state = loadState();
+  const targetChatId = String(chatId || state.activeChatId || "default").trim() || "default";
+  const thread = ensureChatInState(state, targetChatId);
   const entry = {
     id: crypto.randomUUID(),
     ts: new Date().toISOString(),
@@ -81,13 +115,74 @@ export function appendMessage({
     mode,
     silent,
     artifacts,
+    chatId: targetChatId,
   };
-  state.messages.push(entry);
-  if (state.messages.length > 500) {
-    state.messages = state.messages.slice(-500);
+  thread.messages.push(entry);
+  if (thread.messages.length > 300) {
+    thread.messages = thread.messages.slice(-300);
+  }
+  thread.updatedAt = entry.ts;
+
+  if (targetChatId === (state.activeChatId || "default") || !chatId) {
+    state.messages.push(entry);
+    if (state.messages.length > 500) {
+      state.messages = state.messages.slice(-500);
+    }
   }
   saveState(state);
   return entry;
+}
+
+export function listChats() {
+  const state = loadState();
+  ensureChatInState(state, "default", "General");
+  const activeId = state.activeChatId || "default";
+  const list = Object.values(state.chats).map((c) => ({
+    id: c.id,
+    title: c.title || c.id,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+    rollingSummary: c.rollingSummary || "",
+    messageCount: Array.isArray(c.messages) ? c.messages.length : 0,
+    active: c.id === activeId,
+  }));
+  list.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+  return { activeChatId: activeId, chats: list };
+}
+
+export function createOrSelectChat({ chatId, title, select = true }) {
+  const state = loadState();
+  const id =
+    String(chatId || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9:_-]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 48) || `chat-${crypto.randomUUID().slice(0, 6)}`;
+  const thread = ensureChatInState(state, id, title || id);
+  if (select) {
+    state.activeChatId = id;
+    state.messages = (thread.messages || []).slice(-500);
+  }
+  saveState(state);
+  return { activeChatId: state.activeChatId, chat: thread };
+}
+
+export function getChatThread(chatId = null) {
+  const state = loadState();
+  const id = String(chatId || state.activeChatId || "default").trim() || "default";
+  const thread = ensureChatInState(state, id);
+  return thread;
+}
+
+export function updateChatRollingSummary(chatId, summary) {
+  if (!summary || !String(summary).trim()) return null;
+  const state = loadState();
+  const thread = ensureChatInState(state, chatId || state.activeChatId || "default");
+  thread.rollingSummary = String(summary).trim().slice(0, 2500);
+  thread.updatedAt = new Date().toISOString();
+  saveState(state);
+  return thread.rollingSummary;
 }
 
 export function setMode(mode) {

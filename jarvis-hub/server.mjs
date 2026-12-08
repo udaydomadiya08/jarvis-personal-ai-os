@@ -47,10 +47,17 @@ import {
   startScreenStream,
 } from "./mac_bridge.mjs";
 import {
+  buildRagContext,
+  getLiveAudioContext,
+  ingestAudioTranscript,
+} from "./audio_memory.mjs";
+import {
   addTaskLog,
   appendMessage,
+  createOrSelectChat,
   decideApproval,
   getOrCreateHubToken,
+  listChats,
   loadState,
   setMode,
 } from "./store.mjs";
@@ -216,13 +223,47 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, updated);
     }
 
+    if (req.method === "GET" && pathname === "/api/chats") {
+      return sendJson(res, 200, listChats());
+    }
+
+    if (req.method === "POST" && pathname === "/api/chats") {
+      const { chatId, title, select = true } = await readJsonBody(req);
+      const updated = createOrSelectChat({ chatId, title, select: Boolean(select) });
+      broadcast("state", loadState());
+      return sendJson(res, 200, updated);
+    }
+
     if (req.method === "POST" && pathname === "/api/chat") {
-      const { prompt, seeScreen = false } = await readJsonBody(req);
+      const { prompt, seeScreen = false, chatId = null } = await readJsonBody(req);
       if (!prompt || !String(prompt).trim()) {
         return sendJson(res, 400, { error: "prompt is required" });
       }
-      const result = await handleUserPrompt(prompt, { seeScreen: Boolean(seeScreen) });
+      const result = await handleUserPrompt(prompt, {
+        seeScreen: Boolean(seeScreen),
+        chatId: chatId ? String(chatId) : null,
+      });
       broadcast("state", loadState());
+      return sendJson(res, 200, result);
+    }
+
+    if (req.method === "GET" && pathname === "/api/audio-memory") {
+      const q = url.searchParams.get("q") || "";
+      return sendJson(res, 200, {
+        live: getLiveAudioContext(20),
+        rag: q ? buildRagContext(q, 8) : null,
+      });
+    }
+
+    if (req.method === "POST" && pathname === "/api/audio-memory") {
+      const body = await readJsonBody(req);
+      const result = ingestAudioTranscript({
+        text: body.text,
+        recordedAt: body.recordedAt || body.ts,
+        durationSec: body.durationSec || 180,
+        device: body.device || "samsung-m35",
+        source: body.source || "phone-ambient-mic",
+      });
       return sendJson(res, 200, result);
     }
 

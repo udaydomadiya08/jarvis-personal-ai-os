@@ -379,6 +379,58 @@ export default {
       }
       return Response.json({ ok: true });
     }
+    if (url.pathname === "/audio-memory") {
+      if (
+        env.TELEGRAM_WEBHOOK_SECRET &&
+        request.headers.get("x-nirma-secret") !== env.TELEGRAM_WEBHOOK_SECRET
+      ) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      if (request.method === "GET") {
+        const limit = Math.min(40, Math.max(1, Number(url.searchParams.get("limit") || 30)));
+        const raw = env.JARVIS_STATE ? await env.JARVIS_STATE.get("audio_memory_queue") : null;
+        const items = raw ? JSON.parse(raw) : [];
+        return Response.json({ ok: true, items: items.slice(-limit) });
+      }
+      if (request.method === "POST") {
+        const payload = await request.json().catch(() => null);
+        const text = String(payload?.text || "").trim();
+        if (!text) return Response.json({ ok: false, error: "text required" }, { status: 400 });
+        const item = {
+          text,
+          recordedAt: payload.recordedAt || new Date().toISOString(),
+          durationSec: Number(payload.durationSec || 180),
+          device: payload.device || "samsung-m35",
+          source: payload.source || "phone-ambient-mic",
+        };
+        if (env.JARVIS_STATE) {
+          const raw = await env.JARVIS_STATE.get("audio_memory_queue");
+          const arr = raw ? JSON.parse(raw) : [];
+          arr.push(item);
+          await env.JARVIS_STATE.put("audio_memory_queue", JSON.stringify(arr.slice(-40)));
+        }
+        if (env.JARVIS_TUNNEL_FEED_URL) {
+          ctx.waitUntil(
+            (async () => {
+              try {
+                const origin = new URL(env.JARVIS_TUNNEL_FEED_URL).origin;
+                await fetch(`${origin}/api/audio-memory`, {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    ...(env.JARVIS_HUB_TOKEN ? { Authorization: `Bearer ${env.JARVIS_HUB_TOKEN}` } : {}),
+                  },
+                  body: JSON.stringify(item),
+                });
+              } catch {
+                // Mac asleep; item remains in KV queue for catch-up sync
+              }
+            })()
+          );
+        }
+        return Response.json({ ok: true, queued: true });
+      }
+    }
     return new Response("Not Found", { status: 404 });
   },
   async scheduled(_event, env, ctx) {

@@ -20,6 +20,14 @@
         android:text="Checking Accessibility..."
         android:textSize="13sp" />
 
+    <TextView
+        android:id="@+id/tvAmbientStatus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="Ambient Mic: Initializing..."
+        android:textSize="12sp" />
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -32,7 +40,14 @@
             android:layout_height="wrap_content"
             android:layout_marginEnd="6dp"
             android:layout_weight="1"
-            android:text="Enable Accessibility" />
+            android:text="Accessibility" />
+
+        <Button
+            android:id="@+id/btnAmbientToggle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:text="Ambient: ON" />
 
         <Button
             android:id="@+id/btnSettings"

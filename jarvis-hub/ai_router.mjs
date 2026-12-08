@@ -5,7 +5,7 @@
  * (Google Gemini / Groq / OpenRouter / OmniRoute -> local Ollama fallback).
  */
 
-import { getAiKeysStatus } from "./ai_keys.mjs";
+import { getAiKeysStatus, loadAiKeys } from "./ai_keys.mjs";
 import { runAgentBrain } from "./brain_engine.mjs";
 import { sendApprovedCommsMessage } from "./comms_triage.mjs";
 import { scanLaptopProfile } from "./laptop_profiler.mjs";
@@ -14,9 +14,11 @@ import {
   addTaskLog,
   appendMessage,
   decideApproval,
+  getChatThread,
   loadState,
   queueApproval,
   setMode,
+  updateChatRollingSummary,
   VALID_MODES,
 } from "./store.mjs";
 import {
@@ -108,10 +110,59 @@ export async function executeApprovedPayload(item) {
   return null;
 }
 
-export async function handleUserPrompt(rawPrompt, { seeScreen = false } = {}) {
+async function updateRealtimeContextSummary(chatId, prevSummary, userText, assistantText) {
+  const fallback = [
+    prevSummary ? prevSummary.slice(-900) : "",
+    `Uday: ${String(userText).slice(0, 140)} | Jarvis: ${String(assistantText).slice(0, 140)}`,
+  ]
+    .filter(Boolean)
+    .join("\n")
+    .slice(-1500);
+
+  const keys = loadAiKeys();
+  const prompt = [
+    "Update this rolling conversation context summary in 3-5 concise bullet points (facts, decisions, user preferences, active entities/tasks).",
+    `Previous summary:\n${prevSummary || "(empty)"}`,
+    `New turn:\nUday: ${String(userText).slice(0, 400)}\nJarvis: ${String(assistantText).slice(0, 400)}`,
+  ].join("\n\n");
+
+  try {
+    if (keys.groq) {
+      const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${keys.groq}`,
+        },
+        body: JSON.stringify({
+          model: "llama-3.1-8b-instant",
+          messages: [{ role: "user", content: prompt }],
+          temperature: 0.2,
+          max_tokens: 240,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const summary = data?.choices?.[0]?.message?.content?.trim();
+        if (summary) {
+          updateChatRollingSummary(chatId, summary);
+          return;
+        }
+      }
+    }
+  } catch {
+    // Fall back to deterministic rolling log below
+  }
+  updateChatRollingSummary(chatId, fallback);
+}
+
+export async function handleUserPrompt(rawPrompt, { seeScreen = false, chatId = null } = {}) {
   const prompt = String(rawPrompt || "").trim();
   const lower = prompt.toLowerCase();
   const before = loadState();
+  const activeThread = getChatThread(chatId);
+  const targetChatId = activeThread.id;
   const isSilentMode = before.mode === "class" || before.mode === "meeting";
 
   appendMessage({
@@ -119,6 +170,7 @@ export async function handleUserPrompt(rawPrompt, { seeScreen = false } = {}) {
     text: prompt,
     mode: before.mode,
     silent: isSilentMode,
+    chatId: targetChatId,
   });
 
   // 1. Strict server-side sleep / "Bye Jarvis" gate (never speaks, never hits AI)
@@ -294,7 +346,8 @@ export async function handleUserPrompt(rawPrompt, { seeScreen = false } = {}) {
   const keyStatus = getAiKeysStatus();
   const brainRes = await runAgentBrain({
     prompt,
-    recentMessages: before.messages.slice(-6),
+    recentMessages: activeThread.messages.slice(-10),
+    rollingSummary: activeThread.rollingSummary || "",
     includeScreenshot: Boolean(
       seeScreen || keyStatus.hasGemini || keyStatus.hasGroq || keyStatus.hasOpenRouter
     ),
@@ -313,8 +366,9 @@ export async function handleUserPrompt(rawPrompt, { seeScreen = false } = {}) {
         model: brainRes.model,
         mode: before.mode,
         silent: isSilentMode,
+        chatId: targetChatId,
       });
-      return { message: msg, approval: item, mode: before.mode, shouldSpeak: !isSilentMode };
+      return { message: msg, approval: item, mode: before.mode, shouldSpeak: !isSilentMode, chatId: targetChatId };
     }
     if (brainRes.executed?.length) {
       addTaskLog({
@@ -331,12 +385,20 @@ export async function handleUserPrompt(rawPrompt, { seeScreen = false } = {}) {
       model: brainRes.model,
       mode: before.mode,
       silent: isSilentMode,
+      chatId: targetChatId,
     });
+    void updateRealtimeContextSummary(
+      targetChatId,
+      activeThread.rollingSummary || "",
+      prompt,
+      brainRes.reply
+    );
     return {
       message: msg,
       executed: brainRes.executed,
       mode: before.mode,
       shouldSpeak: !isSilentMode,
+      chatId: targetChatId,
     };
   }
 

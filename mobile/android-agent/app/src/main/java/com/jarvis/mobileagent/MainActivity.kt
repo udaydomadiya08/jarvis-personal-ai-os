@@ -26,6 +26,8 @@ import kotlin.coroutines.resume
 class MainActivity : AppCompatActivity() {
 
     private lateinit var tvStatus: TextView
+    private lateinit var tvAmbientStatus: TextView
+    private lateinit var btnAmbientToggle: Button
     private lateinit var etGoal: EditText
     private lateinit var tvLog: TextView
     private lateinit var scrollLog: ScrollView
@@ -49,6 +51,8 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         tvStatus = findViewById(R.id.tvStatus)
+        tvAmbientStatus = findViewById(R.id.tvAmbientStatus)
+        btnAmbientToggle = findViewById(R.id.btnAmbientToggle)
         etGoal = findViewById(R.id.etGoal)
         tvLog = findViewById(R.id.tvLog)
         scrollLog = findViewById(R.id.scrollLog)
@@ -85,13 +89,21 @@ class MainActivity : AppCompatActivity() {
             showSettingsDialog()
         }
 
+        btnAmbientToggle.setOnClickListener {
+            val next = !AmbientAudioService.isEnabled(this)
+            AmbientAudioService.setEnabled(this, next)
+            refreshStatus()
+        }
+
         AccessibilityKeepAlive.ensureAccessibilityEnabled(this)
         AccessibilityKeepAlive.startKeepAlive(this)
+        AmbientAudioService.startIfPermitted(this)
     }
 
     override fun onResume() {
         super.onResume()
         AccessibilityKeepAlive.ensureAccessibilityEnabled(this)
+        AmbientAudioService.startIfPermitted(this)
         refreshStatus()
     }
 
@@ -106,6 +118,13 @@ class MainActivity : AppCompatActivity() {
             }
         } else {
             "Accessibility: OFF — Tap 'Enable Accessibility' -> Installed apps -> JARVIS Mobile Agent"
+        }
+        val ambientOn = AmbientAudioService.isEnabled(this)
+        btnAmbientToggle.text = if (ambientOn) "Ambient: ON" else "Ambient: OFF"
+        tvAmbientStatus.text = if (ambientOn) {
+            AmbientAudioService.lastStatusText
+        } else {
+            "Ambient Mic: OFF (Manual Mic button still works)"
         }
     }
 

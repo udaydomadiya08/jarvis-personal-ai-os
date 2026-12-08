@@ -54,6 +54,7 @@ import {
 } from "./mac_bridge.mjs";
 import { saveMemoryNote, searchVault } from "../second-brain/vault.mjs";
 import { runVaultImporter } from "../second-brain/importers.mjs";
+import { buildRagContext } from "./audio_memory.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -622,17 +623,18 @@ async function executeBrainTool(tool) {
 export async function runAgentBrain({
   prompt,
   recentMessages = [],
+  rollingSummary = "",
   includeScreenshot = true,
 }) {
   const profile = await getCachedLaptopProfile();
-  const vaultHits = searchVault(prompt, 3);
-  const memoryContext = vaultHits
-    .map((h) => `[${h.file}] ${h.preview}`)
-    .join("\n");
-  const recentChat = (recentMessages || [])
-    .slice(-6)
-    .map((m) => `${m.role === "user" ? "Uday" : "Jarvis"}: ${String(m.text || "").slice(0, 140)}`)
-    .join("\n");
+  const rag = buildRagContext(prompt, 6);
+  const memoryContext = rag.text || "";
+  const historyLines = (recentMessages || [])
+    .slice(-10)
+    .map((m) => `${m.role === "user" ? "Uday" : "Jarvis"}: ${String(m.text || "").slice(0, 220)}`);
+  const recentChat = rollingSummary
+    ? `Conversation context so far:\n${rollingSummary}\n\nRecent turns:\n${historyLines.join("\n")}`
+    : historyLines.join("\n");
 
   const keys = loadAiKeys();
   const hasCloudKey = Boolean(keys.gemini || keys.groq || keys.openrouter || keys.omniroute);
