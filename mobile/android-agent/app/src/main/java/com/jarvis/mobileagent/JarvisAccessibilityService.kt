@@ -59,9 +59,18 @@ class JarvisAccessibilityService : AccessibilityService() {
         }.getOrNull()
     }
 
-    fun dumpScreenSnapshot(): ScreenSnapshot {
+    suspend fun dumpScreenSnapshot(): ScreenSnapshot {
         val apps = getInstalledAppNames()
-        val root = resolveActiveRoot() ?: return ScreenSnapshot("unknown", emptyList(), false, false, apps)
+        var root = resolveActiveRoot()
+        if (root == null) {
+            delay(300L)
+            root = resolveActiveRoot()
+        }
+        if (root == null) {
+            delay(350L)
+            root = resolveActiveRoot()
+        }
+        if (root == null) return ScreenSnapshot("unknown", emptyList(), false, false, apps)
         val pkg = root.packageName?.toString() ?: "unknown"
         val isSensitivePkg = ApprovalGate.isSensitivePackage(pkg)
         val collected = mutableListOf<UiElement>()
@@ -219,14 +228,20 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     private fun findFocusedOrFirstEditable(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         if (root == null) return null
+        root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { focused ->
+            if (focused.isEditable || focused.className?.toString()?.contains("EditText") == true) {
+                return focused
+            }
+        }
         var fallback: AccessibilityNodeInfo? = null
         fun walk(node: AccessibilityNodeInfo?) {
             if (node == null) return
-            if (node.isEditable && node.isFocused) {
+            val isEdit = node.isEditable || node.className?.toString()?.contains("EditText") == true
+            if (isEdit && node.isFocused) {
                 fallback = node
                 return
             }
-            if (node.isEditable && fallback == null) fallback = node
+            if (isEdit && fallback == null) fallback = node
             for (i in 0 until node.childCount) walk(node.getChild(i))
         }
         walk(root)
@@ -317,8 +332,14 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         if (tapTarget != null) {
             performTap(tapTarget.centerX().toFloat(), tapTarget.centerY().toFloat(), 60L)
-            delay(400L)
-            node = findFocusedOrFirstEditable(resolveActiveRoot())
+            var activeRoot: AccessibilityNodeInfo? = null
+            for (attempt in 1..4) {
+                delay(350L)
+                activeRoot = resolveActiveRoot()
+                node = activeRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    ?: findFocusedOrFirstEditable(activeRoot)
+                if (node != null) break
+            }
             if (node != null) {
                 val args = Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, textToSet)
@@ -326,6 +347,11 @@ class JarvisAccessibilityService : AccessibilityService() {
                 node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
                     return "Typed \"$textToSet\""
+                }
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("FRIDAY Input", textToSet))
+                if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+                    return "Typed (via paste) \"$textToSet\""
                 }
             }
         }
