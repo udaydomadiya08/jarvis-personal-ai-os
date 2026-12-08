@@ -1,5 +1,21 @@
 # Progress Log — Project JARVIS
 
+## Session Update — Dec 9, 2026
+- **Mobile (`FRIDAY` & `JARVIS` on Samsung M35, commit `18c9d5b`, CI build `48138538030`):**
+  - Replaced `SpeechRecognizer` polling with zero-gap continuous `AudioRecord` (`VOICE_RECOGNITION`, 0.65s pre-roll, adaptive RMS VAD >= 4 voiced frames & >= 0.40s) -> Groq `whisper-large-v3-turbo` (`verbose_json` `no_speech_prob > 0.6` / `avg_logprob < -1.1` filter, neutral `"Jarvis, Friday."` prompt).
+  - `AmbientAudioService` yields the mic cleanly while `FridayWakeService` is running.
+  - Supports dual-persona mobile wake & strict sleep gating: `"Hey JARVIS"` (Kokoro `am_fenrir` male voice via `USAGE_MEDIA`) and `"Hey FRIDAY"` (`af_bella` female voice, `fr[ie]+d+a+y` regex), `"Bye JARVIS"` / `"Bye FRIDAY"` -> `"Standing by."`, plus `PARTIAL_WAKE_LOCK`, screen-off direct voice Q&A (`LlmClient.answerVoiceQuery`), lockscreen unlock deferral (`ACTION_USER_PRESENT`), and Doze whitelist (`user,com.jarvis.mobileagent,10439`).
+  - Installed on M35 (`PID 22356`), `STREAM_MUSIC` raised from `0` to `8/15`, `jarvis_agent_prefs.xml` (`0600`) intact.
+- **Mac Security & Cleanup:**
+  - Removed laptop background wake daemon (`com.jarvis.wake`) per user preference; kept Whisper prompt-echo filter in `jarvis-hub/server.mjs` and `caffeinate -i -s` in `scripts/install_launchagents.sh`.
+  - `node tests/test_jarvis_hub.mjs` (`ALL JARVIS-HUB INTEGRATION TESTS PASSED`) and `node scripts/mac_security_audit.mjs --fix-perms` (`ALL CHECKS PASSED`).
+- **Next / Tomorrow:**
+  1. Live-test spoken `"Hey JARVIS"` (`am_fenrir`) and `"Hey FRIDAY"` (`af_bella`) responses with M35 speaker volume at `8/15` (screen on & off).
+  2. Optionally add a fixed debug/release Android signing keystore to GitHub repo secrets so future updates work in one step (`adb install -r`) without uninstalling.
+- **Gotchas:**
+  - Ephemeral GitHub Actions debug key changes every CI run (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`), requiring `run-as` `jarvis_agent_prefs.xml` backup/restore until a fixed keystore secret is added.
+  - Keep `STREAM_MUSIC` speaker volume > 0 (was 0 earlier, causing silent `MediaPlayer` playback).
+
 ## Running Services (Mac Host)
 - **OpenClaw Gateway:** `2026.5.22` running on `ws://127.0.0.1:18789`
 - **OmniRoute (`jarvis-free`):** `3.8.54` running on `http://127.0.0.1:20128/v1`, API key generated and saved securely at `~/.jarvis/omniroute-key` (`0600`). Priority auto-failover combo `jarvis-free` active (`ddgw/gpt-5.4-mini` -> `ddgw/claude-haiku-4-5` -> `ddgw/tinfoil/gemma4-31b` -> `ddgw/tinfoil/gpt-oss-120b` -> `ddgw/mistral-small-2603` -> local `ollama/qwen2.5:1.5b` fallback). Verified live multimodal vision (`gpt-5.4-mini+vision`).
