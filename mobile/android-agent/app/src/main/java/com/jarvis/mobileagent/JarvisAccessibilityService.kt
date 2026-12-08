@@ -224,9 +224,15 @@ class JarvisAccessibilityService : AccessibilityService() {
         val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
         val matched = apps.firstOrNull {
+            it.loadLabel(pm).toString().trim().lowercase() == q
+        } ?: apps.firstOrNull {
+            it.loadLabel(pm).toString().trim().lowercase().startsWith(q)
+        } ?: apps.filter {
             val label = it.loadLabel(pm).toString().lowercase()
             val pkg = it.activityInfo.packageName.lowercase()
-            label == q || label.contains(q) || pkg.contains(q)
+            label.contains(q) || pkg.contains(q)
+        }.minByOrNull {
+            it.loadLabel(pm).toString().length
         } ?: return "FAILED: App '$query' not found"
 
         val launch = pm.getLaunchIntentForPackage(matched.activityInfo.packageName)

@@ -248,7 +248,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && pathname === "/api/audio-memory") {
-      const q = url.searchParams.get("q") || "";
+      const q = urlObj.searchParams.get("q") || "";
       return sendJson(res, 200, {
         live: getLiveAudioContext(20),
         rag: q ? buildRagContext(q, 8) : null,
