@@ -8,6 +8,23 @@ let token = localStorage.getItem("jarvis_token") || "";
 let ttsEnabled = true;
 let handsFree = false;
 let wakeStandby = true;
+let autoStandbyTimer = null;
+
+function scheduleAutoStandby() {
+  if (autoStandbyTimer) clearTimeout(autoStandbyTimer);
+  if (wakeStandby || !handsFree) return;
+  autoStandbyTimer = setTimeout(() => {
+    if (!wakeStandby && handsFree && !isSpeaking) {
+      wakeStandby = true;
+      const btn = document.getElementById("liveStandbyBtn");
+      if (btn) {
+        btn.textContent = '☀️ Wake Now';
+        btn.classList.add("active");
+      }
+      setLiveOrbState("listening", 'Auto-standby · Say "Hey Jarvis"');
+    }
+  }, 25000);
+}
 let isSpeaking = false;
 let wakeLock = null;
 let liveStreamTimer = null;
@@ -739,6 +756,7 @@ function syncJarvisButtons() {
       if (wakeStandby) {
         if (raw && wakeRe.test(raw) && !byeRe.test(raw)) {
           wakeStandby = false;
+          scheduleAutoStandby();
           syncStandbyButton();
           playWakeChime(true);
           const afterWake = raw
@@ -789,6 +807,7 @@ function syncJarvisButtons() {
 
       const cleaned = raw.replace(/^(hey|hi|ok|okay)?\s*(jarv[iea]s|jervis|darvis)[,:\s]*/i, "").trim();
       if (cleaned) {
+        scheduleAutoStandby();
         if (youEl) youEl.textContent = `You: "${cleaned}"`;
         await sendPrompt(cleaned);
         return;

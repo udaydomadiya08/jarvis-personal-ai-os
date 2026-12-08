@@ -585,7 +585,8 @@ const server = http.createServer(async (req, res) => {
             const norm = rawText.toLowerCase().replace(/[.?!,]+$/g, "").trim();
             const WHISPER_HALLUCINATIONS = new Set([
               "thank you", "thanks", "thanks for watching", "thank you for watching",
-              "hgtv", "you", "bye", "okay", "ok", "yes", "yeah", "uh", "um",
+              "hgtv", "you", "bye", "okay", "ok", "yes", "yeah", "yeah, well", "uh", "um",
+              "the", "the end", "and approve", "and approve, and approve",
               "subtitles by", "amara.org", "mbc", "sbs", "subscribe", "like and subscribe",
             ]);
             const SINGLE_WORD_COMMANDS = new Set([
