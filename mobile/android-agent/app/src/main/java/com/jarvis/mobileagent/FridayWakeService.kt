@@ -1,13 +1,16 @@
 package com.jarvis.mobileagent
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
@@ -15,11 +18,13 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
@@ -99,11 +104,54 @@ class FridayWakeService : Service() {
 
     private val wakeRegex = Regex("\\b(hey|hi|ok|okay|hello)\\s+friday\\b", RegexOption.IGNORE_CASE)
     private val sleepRegex = Regex("\\b(bye|goodbye|good\\s+bye|sleep|stop\\s+listening|standby)\\s*(friday|jarvis)?\\b", RegexOption.IGNORE_CASE)
+    private val uiActionRegex = Regex(
+        "\\b(open|launch|whatsapp|gmail|mail|chatgpt|claude|gemini|youtube|chrome|spotify|instagram|snapchat|telegram|send|email|message|tap|click|scroll|swipe|screen|screenshot|play|pause|resume|call|dial|alarm|timer|camera|settings|flashlight|wifi|bluetooth|turn\\s+on|turn\\s+off|share|paste|copy)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var pendingGoalAfterUnlock: String? = null
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    Log.i("FridayWakeService", "Screen OFF — keeping CPU wake lock & re-arming recognizer")
+                    if (!isExecutingCommand && !isSpeakingTts) {
+                        scheduleRestart(900L)
+                    }
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    val queued = pendingGoalAfterUnlock
+                    pendingGoalAfterUnlock = null
+                    if (!queued.isNullOrBlank() && !isExecutingCommand) {
+                        Log.i("FridayWakeService", "Unlocked — executing deferred goal: $queued")
+                        executeVoiceGoal(queued)
+                    }
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         isRunning = true
         startForeground(NOTIFICATION_ID, buildNotification())
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FRIDAY::WakeServiceLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            registerReceiver(screenReceiver, filter)
+        }
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale.US
@@ -140,6 +188,12 @@ class FridayWakeService : Service() {
         destroyed = true
         isRunning = false
         isAwake = false
+        pendingGoalAfterUnlock = null
+        runCatching { unregisterReceiver(screenReceiver) }
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
         mainHandler.post {
             runCatching { recognizer?.destroy() }
             recognizer = null
@@ -266,7 +320,16 @@ class FridayWakeService : Service() {
                         deferred.complete(false)
                         return
                     }
-                    scheduleRestart(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1800L else 1500L)
+                    val needsRebuild = error == SpeechRecognizer.ERROR_CLIENT ||
+                        error == SpeechRecognizer.ERROR_AUDIO ||
+                        error == SpeechRecognizer.ERROR_SERVER ||
+                        error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                    if (needsRebuild) {
+                        mainHandler.removeCallbacksAndMessages(null)
+                        mainHandler.postDelayed({ initAndStartListening() }, 1800L)
+                    } else {
+                        scheduleRestart(1500L)
+                    }
                 }
 
                 override fun onResults(results: Bundle?) {
@@ -331,10 +394,12 @@ class FridayWakeService : Service() {
 
         if (sleepRegex.containsMatchIn(lower) && (isAwake || lower.contains("friday"))) {
             isAwake = false
+            pendingGoalAfterUnlock = null
             sessionTurns.clear()
             lastCapturedOutput = ""
             wakeStatusText = "FRIDAY Wake: Sleeping (say \"Hey FRIDAY\")"
             refreshNotification()
+            Log.i("FridayWakeService", "Sleep command heard: $spoken")
             speak("Standing by.")
             return
         }
@@ -346,6 +411,7 @@ class FridayWakeService : Service() {
                 wakeStatusText = "FRIDAY Wake: AWAKE (say \"Bye FRIDAY\" to stop)"
                 refreshNotification()
                 val trailingGoal = spoken.substring(match.range.last + 1).trim(' ', ',', '.', '!')
+                Log.i("FridayWakeService", "Wake heard: $spoken (goal='$trailingGoal')")
                 if (trailingGoal.length >= 3) {
                     executeVoiceGoal(trailingGoal)
                 } else {
@@ -362,12 +428,25 @@ class FridayWakeService : Service() {
         }
     }
 
-    private fun executeVoiceGoal(goal: String) {
-        val service = JarvisAccessibilityService.instance
-        if (service == null) {
-            speak("Accessibility is off. Please enable FRIDAY.")
-            return
+    @Suppress("DEPRECATION")
+    private fun wakeDisplayBriefly() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (!pm.isInteractive) {
+                val screenLock = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "FRIDAY::ScreenWake"
+                )
+                screenLock.acquire(6000L)
+            }
         }
+    }
+
+    private fun executeVoiceGoal(goal: String) {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        val needsUi = uiActionRegex.containsMatchIn(goal)
+
         isExecutingCommand = true
         wakeStatusText = "FRIDAY Running: $goal"
         scope.launch {
@@ -380,8 +459,6 @@ class FridayWakeService : Service() {
                     localEndpoint = prefs.getString("local_endpoint", "http://127.0.0.1:8789/plan")
                         ?: "http://127.0.0.1:8789/plan"
                 )
-                var lastMsg = "Done."
-                var capturedOutput = ""
                 val sessionContext = buildString {
                     if (sessionTurns.isNotEmpty()) {
                         appendLine("Recent conversation turns:")
@@ -393,6 +470,36 @@ class FridayWakeService : Service() {
                     }
                 }.trim()
 
+                // Pure voice Q&A answers directly over TTS even when screen is OFF or locked
+                if (!needsUi) {
+                    val replyRes = LlmClient.answerVoiceQuery(goal, config, sessionContext)
+                    val replyText = replyRes.getOrElse {
+                        "Sorry, I couldn't reach the AI service right now."
+                    }
+                    sessionTurns.add("User: $goal -> $replyText")
+                    if (sessionTurns.size > 10) sessionTurns.removeAt(0)
+                    speak(sanitizeSpeechSummary(replyText, replyText))
+                    return@launch
+                }
+
+                // UI / App actions: wake display first if screen is off
+                if (!pm.isInteractive) {
+                    wakeDisplayBriefly()
+                    delay(450L)
+                }
+                if (km.isDeviceLocked) {
+                    pendingGoalAfterUnlock = goal
+                    speak("Screen is locked. Unlock your phone and I will run that right away.")
+                    return@launch
+                }
+
+                if (JarvisAccessibilityService.instance == null) {
+                    speak("Accessibility is off. Please enable FRIDAY.")
+                    return@launch
+                }
+
+                var lastMsg = "Done."
+                var capturedOutput = ""
                 val runner = AgentRunner(
                     onLog = { msg -> lastMsg = msg },
                     onRequestApproval = { reason -> requestVoiceApproval(reason) },
@@ -402,12 +509,10 @@ class FridayWakeService : Service() {
                     }
                 )
                 runner.runTask(goal, config, sessionContext)
-                val summary = if (capturedOutput.isNotBlank()) {
+                if (capturedOutput.isNotBlank()) {
                     sessionTurns.add("User: $goal -> Output: ${capturedOutput.take(220)}")
-                    capturedOutput
                 } else {
                     sessionTurns.add("User: $goal -> $lastMsg")
-                    lastMsg
                 }
                 if (sessionTurns.size > 10) sessionTurns.removeAt(0)
                 val spokenReply = sanitizeSpeechSummary(lastMsg, capturedOutput)

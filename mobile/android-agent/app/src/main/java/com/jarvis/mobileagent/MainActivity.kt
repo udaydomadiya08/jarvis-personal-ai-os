@@ -3,7 +3,10 @@ package com.jarvis.mobileagent
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.widget.Button
@@ -99,6 +102,22 @@ class MainActivity : AppCompatActivity() {
         AccessibilityKeepAlive.startKeepAlive(this)
         AmbientAudioService.startIfPermitted(this)
         FridayWakeService.startIfPermitted(this)
+        ensureUnrestrictedBatteryOnce()
+    }
+
+    private fun ensureUnrestrictedBatteryOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (pm.isIgnoringBatteryOptimizations(packageName)) return
+        val prefs = getSharedPreferences("jarvis_agent_prefs", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("asked_battery_opt", false)) return
+        prefs.edit().putBoolean("asked_battery_opt", true).apply()
+        runCatching {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+        }
     }
 
     override fun onResume() {
@@ -112,9 +131,12 @@ class MainActivity : AppCompatActivity() {
     private fun refreshStatus() {
         val enabled = JarvisAccessibilityService.instance != null
         val selfHeal = AccessibilityKeepAlive.hasWriteSecureSettings(this)
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val batteryFree = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            pm.isIgnoringBatteryOptimizations(packageName)
         tvStatus.text = if (enabled) {
             if (selfHeal) {
-                "Accessibility: ACTIVE (Always-On Self-Heal Armed)"
+                "Accessibility: ACTIVE · Battery: ${if (batteryFree) "UNRESTRICTED" else "OPTIMIZED"}"
             } else {
                 "Accessibility: ACTIVE (Grant WRITE_SECURE_SETTINGS via ADB for Always-On Self-Heal)"
             }

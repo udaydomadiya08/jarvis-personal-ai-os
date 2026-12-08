@@ -17,3 +17,7 @@ __pycache__/
 *.png
 jarvis-hub/data/
 .jarvis/
+.gradle/
+mobile/android-agent/build/
+mobile/android-agent/app/build/
+jarvis-hub/wake-mac/*.app/
