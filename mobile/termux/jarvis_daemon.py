@@ -204,11 +204,13 @@ def main() -> int:
 
     try:
         while True:
-            dur = 5 if state.active else 3
+            dur = 5 if state.active else 2.5
             audio = record_clip(clip_path, dur)
             if len(audio) < 1200:
                 continue
 
+            text = ""
+            groq_key = os.environ.get("JARVIS_GROQ_KEY", "").strip()
             try:
                 stt = post_binary(f"{hub_url}/api/stt", token, audio, "audio/mp4")
                 text = str(stt.get("text") or "").strip()
@@ -222,8 +224,26 @@ def main() -> int:
                         hub_url = new_url
                         print(f"[Auto-reconnected] {hub_url}", flush=True)
                         consecutive_net_errors = 0
-                time.sleep(1.0)
-                continue
+                if groq_key:
+                    try:
+                        out = subprocess.check_output(
+                            [
+                                "curl", "-fsS", "--max-time", "10",
+                                "-H", f"Authorization: Bearer {groq_key}",
+                                "-F", f"file=@{clip_path}",
+                                "-F", "model=whisper-large-v3-turbo",
+                                "-F", "language=en",
+                                "-F", "prompt=Hey Jarvis, Bye Jarvis, Uday",
+                                "https://api.groq.com/openai/v1/audio/transcriptions",
+                            ],
+                            stderr=subprocess.DEVNULL,
+                        ).decode("utf-8", errors="ignore")
+                        text = str(json.loads(out).get("text") or "").strip()
+                    except Exception:
+                        pass
+                if not text:
+                    time.sleep(1.0)
+                    continue
 
             action, payload = state.handle_transcript(text)
             if action == "ignore":
