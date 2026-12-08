@@ -245,6 +245,33 @@ export default {
       }
       return Response.json({ ok: true });
     }
+    if (request.method === "POST" && url.pathname === "/wa-notify") {
+      if (
+        env.TELEGRAM_WEBHOOK_SECRET &&
+        request.headers.get("x-wa-secret") !== env.TELEGRAM_WEBHOOK_SECRET
+      ) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      const wa = await request.json().catch(() => null);
+      if (wa && wa.text) {
+        ctx.waitUntil(
+          (async () => {
+            const kind = wa.isGroup ? "WhatsApp Group" : "WhatsApp Personal";
+            const prompt = `Analyze this incoming ${kind} message.\nFrom/Chat: ${wa.sender || "Unknown"}\nMessage: ${String(wa.text || "").slice(0, 600)}\n\nIf this contains a real assignment, deadline, exam, form, or actionable task for Uday, reply in 2 crisp lines starting with "💬 ${kind} Alert:" including any deadline. If it is casual chat/greeting/noise, reply ONLY "SKIP".`;
+            let verdict = await askGeminiCloud(prompt, env);
+            if (!verdict) {
+              if (/\b(assignment|deadline|exam|viva|submission|due|quiz|lab|urgent|important|tomorrow|submit|complete|project|ppt|send\s+me)\b/i.test(wa.text)) {
+                verdict = `💬 ${kind} Alert (${wa.sender || "WhatsApp"}):\n${String(wa.text).slice(0, 220)}`;
+              }
+            }
+            if (verdict && !/^SKIP\b/i.test(verdict.trim())) {
+              await sendTelegram(env.TELEGRAM_CHAT_ID, verdict, env);
+            }
+          })()
+        );
+      }
+      return Response.json({ ok: true });
+    }
     return new Response("Not Found", { status: 404 });
   },
   async scheduled(_event, env, ctx) {
