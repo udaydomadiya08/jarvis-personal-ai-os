@@ -295,7 +295,7 @@ async function processMessage(msg, env) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/") {
+    if (request.method === "GET" && url.pathname === "/cf-health") {
       return Response.json({ ok: true, service: "jarvis-cf-worker" });
     }
     if (request.method === "POST" && url.pathname === "/webhook") {
@@ -431,7 +431,33 @@ export default {
         return Response.json({ ok: true, queued: true });
       }
     }
-    return new Response("Not Found", { status: 404 });
+
+    // Transparent permanent PWA proxy -> always routes to the live MacBook tunnel URL
+    const macOrigin = await resolveMacHubUrl(env);
+    if (macOrigin) {
+      const targetUrl = `${macOrigin}${url.pathname === "/hub" ? "/" : url.pathname}${url.search}`;
+      const fwdHeaders = new Headers(request.headers);
+      fwdHeaders.set("Host", new URL(macOrigin).host);
+      try {
+        const resp = await fetch(targetUrl, {
+          method: request.method,
+          headers: fwdHeaders,
+          body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+          redirect: "manual",
+        });
+        return new Response(resp.body, {
+          status: resp.status,
+          statusText: resp.statusText,
+          headers: resp.headers,
+        });
+      } catch {
+        // Fall through to sleeping fallback page
+      }
+    }
+    return new Response(
+      `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="5"><title>JARVIS Standby</title><style>body{background:#0b0f17;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:24px;text-align:center}.card{max-width:380px;background:#111827;border:1px solid #1f2937;border-radius:16px;padding:24px}h2{margin:0 0 8px;color:#38bdf8}p{margin:0;color:#9ca3af;font-size:14px;line-height:1.5}</style></head><body><div class="card"><h2>JARVIS Standby</h2><p>Your MacBook Hub is currently asleep or reconnecting.<br>24/7 Cloud Telegram &amp; Audio Memory are still active.<br><br>Auto-retrying in 5s...</p></div></body></html>`,
+      { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } }
+    );
   },
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(
