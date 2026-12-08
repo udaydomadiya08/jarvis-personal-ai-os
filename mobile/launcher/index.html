@@ -36,6 +36,7 @@
         <input id="tokenInput" type="password" placeholder="Paste hub-token..." required />
         <button type="submit">Save &amp; Connect</button>
       </form>
+      <button id="installBtn" class="hidden" type="button">📲 Install Permanent App</button>
       <button id="retryBtn" class="hidden" type="button">Retry Connection</button>
     </div>
     <script>
@@ -58,8 +59,36 @@
       const statusEl = document.getElementById("status");
       const tokenForm = document.getElementById("tokenForm");
       const retryBtn = document.getElementById("retryBtn");
+      const installBtn = document.getElementById("installBtn");
+
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      }
+
+      let deferredPrompt = null;
+      window.addEventListener("beforeinstallprompt", (e) => {
+        e.preventDefault();
+        deferredPrompt = e;
+        if (params.get("pin") === "1") installBtn.classList.remove("hidden");
+      });
+
+      installBtn.addEventListener("click", async () => {
+        if (deferredPrompt) {
+          deferredPrompt.prompt();
+          await deferredPrompt.userChoice;
+          deferredPrompt = null;
+        }
+        launch();
+      });
 
       async function launch() {
+        if (params.get("pin") === "1") {
+          statusEl.textContent =
+            "Tap Chrome menu (⋮) → Add to Home screen / Install app NOW while on this page, then tap Retry Connection.";
+          retryBtn.textContent = "Open JARVIS Now";
+          retryBtn.classList.remove("hidden");
+          return;
+        }
         const tok = localStorage.getItem(STORAGE_KEY) || "";
         if (!tok) {
           statusEl.textContent = "Sign-in token needed once.";
@@ -97,7 +126,13 @@
         localStorage.setItem(STORAGE_KEY, val);
         launch();
       });
-      retryBtn.addEventListener("click", launch);
+      retryBtn.addEventListener("click", () => {
+        if (params.get("pin") === "1") {
+          params.delete("pin");
+          history.replaceState({}, "", location.pathname);
+        }
+        launch();
+      });
       launch();
     </script>
   </body>
