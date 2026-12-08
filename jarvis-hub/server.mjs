@@ -531,7 +531,28 @@ const server = http.createServer(async (req, res) => {
           });
           if (gResp.ok) {
             const gData = await gResp.json();
-            return sendJson(res, 200, { ok: true, text: String(gData?.text || "").trim(), model: "groq/whisper-large-v3-turbo" });
+            const rawText = String(gData?.text || "").trim();
+            const norm = rawText.toLowerCase().replace(/[.?!,]+$/g, "").trim();
+            const WHISPER_HALLUCINATIONS = new Set([
+              "thank you", "thanks", "thanks for watching", "thank you for watching",
+              "hgtv", "you", "bye", "okay", "ok", "yes", "yeah", "uh", "um",
+              "subtitles by", "amara.org", "mbc", "sbs", "subscribe", "like and subscribe",
+            ]);
+            const SINGLE_WORD_COMMANDS = new Set([
+              "stop", "pause", "resume", "play", "lock", "approve", "reject",
+              "sleep", "standby", "status", "cancel",
+            ]);
+            const words = norm.split(/\s+/).filter(Boolean);
+            const isHallucination =
+              !norm ||
+              WHISPER_HALLUCINATIONS.has(norm) ||
+              (words.length === 1 && !SINGLE_WORD_COMMANDS.has(norm));
+            return sendJson(res, 200, {
+              ok: true,
+              text: isHallucination ? "" : rawText,
+              filtered: isHallucination ? rawText : undefined,
+              model: "groq/whisper-large-v3-turbo",
+            });
           }
         } catch {}
       }
