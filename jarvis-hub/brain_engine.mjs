@@ -185,12 +185,15 @@ function buildSystemAndTurnPrompt({
     .join("\n");
 }
 
+let geminiCooldownUntil = 0;
+let openrouterCooldownUntil = 0;
+
 async function callGeminiProvider(apiKey, promptText, imageBase64) {
+  if (Date.now() < geminiCooldownUntil) return null;
   const models = [
-    "gemini-3.5-flash-lite",
-    "gemini-3-flash-preview",
     "gemini-flash-latest",
-    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-2.5-flash-lite",
   ];
 
   for (const model of models) {
@@ -215,8 +218,12 @@ async function callGeminiProvider(apiKey, promptText, imageBase64) {
             responseMimeType: "application/json",
           },
         }),
-        signal: AbortSignal.timeout(18000),
+        signal: AbortSignal.timeout(10000),
       });
+      if (resp.status === 429) {
+        geminiCooldownUntil = Date.now() + 5 * 60 * 1000;
+        return null;
+      }
       if (!resp.ok) continue;
       const data = await resp.json();
       const text = (data?.candidates?.[0]?.content?.parts || [])
@@ -281,16 +288,9 @@ async function callBestBrainModel(promptText, imageBase64) {
   const keys = loadAiKeys();
   const failures = [];
 
-  // 1. Direct Google Gemini API (best vision + reasoning + JSON at Rs 0 free tier)
-  if (keys.gemini) {
-    const gem = await callGeminiProvider(keys.gemini, promptText, imageBase64);
-    if (gem?.ok) return gem;
-    failures.push("gemini failed/rate-limited");
-  }
-
-  // 2. Direct Groq API (verified live free-tier models)
-  if (keys.groq) {
-    const groqModels = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
+  // 1. For text-only turns, Groq (openai/gpt-oss-20b / 120b) responds in ~0.6-1.0s
+  if (!imageBase64 && keys.groq) {
+    const groqModels = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"];
     for (const m of groqModels) {
       const hit = await callOpenAiCompat({
         url: "https://api.groq.com/openai/v1/chat/completions",
@@ -298,14 +298,40 @@ async function callBestBrainModel(promptText, imageBase64) {
         model: m,
         promptText,
         imageBase64: "",
+        timeoutMs: 10000,
+      });
+      if (hit.ok) return { ...hit, model: `groq/${m}` };
+      if (hit.status === 404) continue;
+    }
+    failures.push("groq failed");
+  }
+
+  // 2. Direct Google Gemini API (vision + reasoning, with 429 cooldown)
+  if (keys.gemini) {
+    const gem = await callGeminiProvider(keys.gemini, promptText, imageBase64);
+    if (gem?.ok) return gem;
+    failures.push("gemini failed/rate-limited");
+  }
+
+  // 3. Direct Groq fallback (if imageBase64 was present and Gemini failed)
+  if (imageBase64 && keys.groq) {
+    const groqModels = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"];
+    for (const m of groqModels) {
+      const hit = await callOpenAiCompat({
+        url: "https://api.groq.com/openai/v1/chat/completions",
+        apiKey: keys.groq,
+        model: m,
+        promptText,
+        imageBase64: "",
+        timeoutMs: 10000,
       });
       if (hit.ok) return { ...hit, model: `groq/${m}` };
     }
     failures.push("groq failed");
   }
 
-  // 3. Direct OpenRouter (:free models only)
-  if (keys.openrouter) {
+  // 4. Direct OpenRouter (:free models only, with 429 cooldown)
+  if (keys.openrouter && Date.now() >= openrouterCooldownUntil) {
     const orModels = imageBase64
       ? ["nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3.5-lightning:free"]
       : [
@@ -321,8 +347,13 @@ async function callBestBrainModel(promptText, imageBase64) {
         model: m,
         promptText,
         imageBase64: useImg,
+        timeoutMs: 10000,
         extraHeaders: { "X-Title": "Project-JARVIS" },
       });
+      if (hit.status === 429) {
+        openrouterCooldownUntil = Date.now() + 5 * 60 * 1000;
+        break;
+      }
       if (hit.ok) return { ...hit, model: `openrouter/${m}` };
     }
     failures.push("openrouter failed");

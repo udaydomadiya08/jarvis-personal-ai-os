@@ -99,14 +99,31 @@ function splitSentences(text) {
   return parts.map((p) => p.trim()).filter(Boolean).slice(0, 8);
 }
 
+function speakQuick(text) {
+  if (!ttsEnabled || !text || !("speechSynthesis" in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.08;
+    window.speechSynthesis.speak(u);
+  } catch {}
+}
+
 function fetchTtsChunk(chunkText) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1400);
   return fetch("/api/tts", {
     method: "POST",
     headers: authHeaders(),
     body: JSON.stringify({ text: chunkText, voice: "am_fenrir", speed: 1.0 }),
+    signal: controller.signal,
   }).then((res) => {
+    clearTimeout(timer);
     if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
     return res.blob();
+  }).catch((err) => {
+    clearTimeout(timer);
+    throw err;
   });
 }
 
@@ -323,7 +340,13 @@ async function sendPrompt(prompt) {
   if (result.shouldSpeak && result.message?.text) {
     speakText(result.message.text);
   } else {
-    setLiveOrbState("listening", handsFree ? "Listening..." : "Tap orb to talk");
+    const modeNote = result.mode === "class" || result.mode === "night"
+      ? "Silent mode — switch to Normal for voice"
+      : handsFree ? "Listening..." : "Tap orb to talk";
+    setLiveOrbState("listening", modeNote);
+    if (handsFree && !isSpeaking && window.__jarvisStartListening) {
+      setTimeout(() => window.__jarvisStartListening(), 200);
+    }
   }
 }
 
@@ -670,7 +693,8 @@ function syncJarvisButtons() {
             return;
           }
           if (aiEl) aiEl.textContent = "Active session started. Say 'Bye Jarvis' anytime to sleep.";
-          speakText("Yes Uday.");
+          speakQuick("Yes, listening.");
+          if (handsFree && !isSpeaking) setTimeout(startListening, 900);
           return;
         }
         if (youEl && raw) {
@@ -690,10 +714,11 @@ function syncJarvisButtons() {
         interruptSpeaking();
         syncStandbyButton();
         playWakeChime(false);
+        speakQuick("Standing by.");
         if (youEl) youEl.textContent = `Sleeping: "${raw}"`;
         if (aiEl) aiEl.textContent = 'Standby · Silent until you say "Hey Jarvis".';
         setLiveOrbState("listening", 'Standby · Say "Hey Jarvis"');
-        if (handsFree && !isSpeaking) setTimeout(startListening, 300);
+        if (handsFree && !isSpeaking) setTimeout(startListening, 800);
         return;
       }
 
@@ -776,7 +801,7 @@ function syncJarvisButtons() {
           }
           lastSpeechAt = now;
         }
-        if (heardSpeech && now - lastSpeechAt > 1100) {
+        if (heardSpeech && now - lastSpeechAt > 750) {
           stopListening({ transcribe: true });
         } else if (heardSpeech && now - startedAt > 9500) {
           stopListening({ transcribe: true });
