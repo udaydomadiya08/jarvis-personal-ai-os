@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -149,18 +150,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
             "type" -> {
                 val inputText = action.text ?: return "FAILED: Missing text"
-                val targetIdx = action.index
-                val node = if (targetIdx != null) findNodeBySnapshotIndex(targetIdx, snapshot) else findFocusedOrFirstEditable(resolveActiveRoot())
-                if (node != null) {
-                    val args = Bundle().apply {
-                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, inputText)
-                    }
-                    node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                    val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                    if (ok) "Typed \"$inputText\"" else "FAILED: ACTION_SET_TEXT returned false"
-                } else {
-                    "FAILED: No editable field found"
-                }
+                setTextOnTarget(action.index, snapshot, inputText)
             }
             "scroll" -> {
                 val dir = (action.direction ?: "down").lowercase()
@@ -302,7 +292,47 @@ class JarvisAccessibilityService : AccessibilityService() {
         return "Copied ${textToCopy.length} chars to clipboard"
     }
 
-    private fun pasteFromClipboard(targetIdx: Int?, snapshot: ScreenSnapshot): String {
+    private suspend fun setTextOnTarget(targetIdx: Int?, snapshot: ScreenSnapshot, textToSet: String): String {
+        var node = if (targetIdx != null) {
+            findNodeBySnapshotIndex(targetIdx, snapshot)
+        } else {
+            findFocusedOrFirstEditable(resolveActiveRoot())
+        }
+
+        if (node != null && node.isEditable) {
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, textToSet)
+            }
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                return "Typed \"$textToSet\""
+            }
+        }
+
+        // Compose / WebView fallback: tap the target or input-like element first to focus & reveal editable node
+        val tapTarget = targetIdx?.let { idx -> snapshot.elements.firstOrNull { it.index == idx } }
+            ?: snapshot.elements.firstOrNull { el ->
+                val label = "${el.text} ${el.contentDesc} ${el.viewId}".lowercase()
+                el.editable || (el.clickable && listOf("message", "ask", "prompt", "reply", "compose", "search", "type").any { label.contains(it) })
+            }
+        if (tapTarget != null) {
+            performTap(tapTarget.centerX().toFloat(), tapTarget.centerY().toFloat(), 60L)
+            delay(400L)
+            node = findFocusedOrFirstEditable(resolveActiveRoot())
+            if (node != null) {
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, textToSet)
+                }
+                node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                    return "Typed \"$textToSet\""
+                }
+            }
+        }
+        return "FAILED: No editable field found"
+    }
+
+    private suspend fun pasteFromClipboard(targetIdx: Int?, snapshot: ScreenSnapshot): String {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         if (clipText.isBlank()) return "FAILED: Clipboard is empty"
@@ -311,20 +341,14 @@ class JarvisAccessibilityService : AccessibilityService() {
             findNodeBySnapshotIndex(targetIdx, snapshot)
         } else {
             findFocusedOrFirstEditable(resolveActiveRoot())
-        } ?: return "FAILED: No editable field found to paste into"
-
-        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
-            return "Pasted ${clipText.length} chars from clipboard"
         }
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, clipText)
+        if (node != null && node.isEditable) {
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+                return "Pasted ${clipText.length} chars from clipboard"
+            }
         }
-        return if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-            "Pasted (${clipText.length} chars) via SET_TEXT"
-        } else {
-            "FAILED: Could not paste into field"
-        }
+        return setTextOnTarget(targetIdx, snapshot, clipText)
     }
 
     private fun shareText(explicitText: String?, targetApp: String?): String {
