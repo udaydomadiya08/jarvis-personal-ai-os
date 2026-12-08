@@ -151,6 +151,12 @@ class AmbientAudioService : Service() {
 
     private suspend fun runRecordingLoop() {
         while (scope.isActive && isEnabled(applicationContext)) {
+            if (FridayWakeService.isRunning) {
+                stopRecorderSafely()
+                lastStatusText = "Ambient Mic: Yielded to Voice Wake"
+                delay(10_000L)
+                continue
+            }
             val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val intervalSec = prefs.getInt("ambient_interval_sec", 180).coerceIn(30, 600)
             val chunkFile = File(cacheDir, "ambient_${System.currentTimeMillis()}.m4a")

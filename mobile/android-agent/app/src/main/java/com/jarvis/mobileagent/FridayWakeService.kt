@@ -12,7 +12,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -30,12 +33,24 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import java.util.UUID
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 class FridayWakeService : Service() {
 
@@ -100,18 +115,24 @@ class FridayWakeService : Service() {
     private var ttsReady = false
     @Volatile
     private var isSpeakingTts = false
+    @Volatile
+    private var lastTtsEndedAt: Long = 0L
+    @Volatile
     private var isExecutingCommand = false
+    @Volatile
+    private var usingAudioRecordVad = false
+    private var continuousVadJob: Job? = null
     private var destroyed = false
     private var pendingApprovalDeferred: CompletableDeferred<Boolean>? = null
     private val sessionTurns = mutableListOf<String>()
     private var lastCapturedOutput: String = ""
 
     private val wakeRegex = Regex(
-        "\\b(?:hey|hi|ok|okay|yo|hello|a)[\\s,]*(friday|jarv[ieaou]s|jervis|darvis|jarbus|darby)\\b",
+        "\\b(?:(?:hey|hi|ok|okay|yo|hello|a)[\\s,]+(friday)|(friday)\\s+(?:hey|wake\\s+up)|(?:hey|hi|ok|okay|yo|hello|a)?[\\s,]*(jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis))\\b",
         RegexOption.IGNORE_CASE
     )
     private val sleepRegex = Regex(
-        "\\b(?:bye|by|buy|bi|goodbye|good\\s+bye|sleep|go\\s+to\\s+sleep|stop\\s+listening|standby)\\b[\\s,]*(friday|jarv[ieaou]s|jervis|darvis|jarbus|darby|jeremy)?\\b",
+        "\\b(?:bye|by|buy|bi|my|goodbye|good\\s*bye|goodnight|sleep|go\\s+to\\s+sleep|stop\\s+listening|standby|shut\\s*up|shut\\s*off)\\b(?:[\\s,]*(?:friday|jarv[ieaou]s|jervis|darvis|jarbus|darby|jeremy))?",
         RegexOption.IGNORE_CASE
     )
     private val uiActionRegex = Regex(
@@ -128,8 +149,8 @@ class FridayWakeService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    Log.i("FridayWakeService", "Screen OFF — keeping CPU wake lock & re-arming recognizer")
-                    if (!isExecutingCommand && !isSpeakingTts) {
+                    Log.i("FridayWakeService", "Screen OFF — keeping CPU wake lock")
+                    if (!usingAudioRecordVad && !isExecutingCommand && !isSpeakingTts) {
                         scheduleRestart(900L)
                     }
                 }
@@ -173,24 +194,40 @@ class FridayWakeService : Service() {
                     }
                     override fun onDone(utteranceId: String?) {
                         isSpeakingTts = false
-                        if (!isExecutingCommand && pendingApprovalDeferred == null) {
+                        lastTtsEndedAt = System.currentTimeMillis()
+                        if (!usingAudioRecordVad && !isExecutingCommand && pendingApprovalDeferred == null) {
                             mainHandler.post { scheduleRestart(450L) }
                         }
                     }
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
                         isSpeakingTts = false
+                        lastTtsEndedAt = System.currentTimeMillis()
                     }
                 })
                 ttsReady = true
             }
         }
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val hasGroq = !prefs.getString("groq_key", "").isNullOrBlank()
+        if (hasGroq) {
+            usingAudioRecordVad = true
+            continuousVadJob = scope.launch(Dispatchers.IO) {
+                runContinuousAudioRecordLoop()
+            }
+        } else {
+            startSpeechRecognizerFallback()
+        }
+    }
+
+    private fun startSpeechRecognizerFallback() {
+        usingAudioRecordVad = false
         mainHandler.post { initAndStartListening() }
         scope.launch {
-            while (!destroyed) {
+            while (!destroyed && !usingAudioRecordVad) {
                 delay(12_000L)
-                if (!destroyed && isEnabled(this@FridayWakeService) && !isExecutingCommand &&
-                    !isSpeakingTts && !isMusicPlaying() &&
+                if (!destroyed && !usingAudioRecordVad && isEnabled(this@FridayWakeService) &&
+                    !isExecutingCommand && !isSpeakingTts && !isMusicPlaying() &&
                     (System.currentTimeMillis() - lastRecognizerActivityAt > 25_000L)
                 ) {
                     Log.i("FridayWakeService", "Watchdog recovering idle recognizer")
@@ -199,6 +236,238 @@ class FridayWakeService : Service() {
                 }
             }
         }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private suspend fun runContinuousAudioRecordLoop() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val sampleRate = 16000
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
+
+        val recorder = runCatching {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 4
+            ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+        }.getOrNull() ?: runCatching {
+            AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 4
+            ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+        }.getOrNull()
+
+        if (recorder == null) {
+            Log.w("FridayWakeService", "AudioRecord init failed — falling back to SpeechRecognizer")
+            startSpeechRecognizerFallback()
+            return
+        }
+
+        val frameSize = 1024 // ~64ms @ 16kHz
+        val frame = ShortArray(frameSize)
+        val preRollCap = 6400 // 0.4s pre-roll so "Hey..." / "Bye..." is never clipped
+        val preRoll = ShortArray(preRollCap)
+        var preRollLen = 0
+        val speechCap = sampleRate * 9 // max 9s utterance
+        val speechBuf = ShortArray(speechCap)
+        var speechLen = 0
+
+        var capturing = false
+        var noiseFloor = 180.0
+        var speechStartAt = 0L
+        var lastSpeechAt = 0L
+
+        Log.i("FridayWakeService", "Continuous AudioRecord VAD started (zero-gap mode)")
+        try {
+            recorder.startRecording()
+            while (scope.isActive && !destroyed && isEnabled(this@FridayWakeService)) {
+                val read = recorder.read(frame, 0, frameSize)
+                if (read <= 0) {
+                    delay(30L)
+                    continue
+                }
+                val now = System.currentTimeMillis()
+                if (isSpeakingTts || tts?.isSpeaking == true ||
+                    (isExecutingCommand && pendingApprovalDeferred == null) ||
+                    (now - lastTtsEndedAt < 500L)
+                ) {
+                    capturing = false
+                    preRollLen = 0
+                    speechLen = 0
+                    continue
+                }
+
+                var sumSq = 0.0
+                for (i in 0 until read) {
+                    val v = frame[i].toDouble()
+                    sumSq += v * v
+                }
+                val rms = sqrt(sumSq / read)
+                val threshold = max(210.0, min(1400.0, noiseFloor * 2.5))
+
+                if (!capturing) {
+                    if (read >= preRollCap) {
+                        System.arraycopy(frame, read - preRollCap, preRoll, 0, preRollCap)
+                        preRollLen = preRollCap
+                    } else {
+                        val overflow = (preRollLen + read) - preRollCap
+                        if (overflow > 0 && preRollLen > overflow) {
+                            System.arraycopy(preRoll, overflow, preRoll, 0, preRollLen - overflow)
+                            preRollLen -= overflow
+                        } else if (overflow > 0) {
+                            preRollLen = 0
+                        }
+                        System.arraycopy(frame, 0, preRoll, preRollLen, read)
+                        preRollLen += read
+                    }
+
+                    if (rms > threshold) {
+                        capturing = true
+                        speechStartAt = now
+                        lastSpeechAt = now
+                        speechLen = min(preRollLen, speechCap)
+                        if (speechLen > 0) System.arraycopy(preRoll, 0, speechBuf, 0, speechLen)
+                        preRollLen = 0
+                        val copyLen = min(read, speechCap - speechLen)
+                        if (copyLen > 0) {
+                            System.arraycopy(frame, 0, speechBuf, speechLen, copyLen)
+                            speechLen += copyLen
+                        }
+                    } else {
+                        noiseFloor = (noiseFloor * 0.96) + (rms * 0.04)
+                    }
+                    continue
+                }
+
+                val copyLen = min(read, speechCap - speechLen)
+                if (copyLen > 0) {
+                    System.arraycopy(frame, 0, speechBuf, speechLen, copyLen)
+                    speechLen += copyLen
+                }
+                if (rms > threshold) {
+                    lastSpeechAt = now
+                }
+
+                if (now - lastSpeechAt >= 700L || now - speechStartAt >= 8500L || speechLen >= speechCap) {
+                    val totalSamples = speechLen
+                    speechLen = 0
+                    capturing = false
+                    if (totalSamples >= 4000) { // >= 0.25s audio
+                        val wavBytes = encodeWavPcm16(speechBuf, totalSamples, sampleRate)
+                        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        val groqKey = prefs.getString("groq_key", "")?.trim().orEmpty()
+                        if (groqKey.isNotEmpty()) {
+                            val transcript = transcribeWavWithGroq(wavBytes, groqKey)
+                            if (!transcript.isNullOrBlank()) {
+                                withContext(Dispatchers.Main) {
+                                    handleRecognizedUtterance(transcript)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            runCatching { recorder.stop() }
+            runCatching { recorder.release() }
+        }
+    }
+
+    private fun encodeWavPcm16(samples: ShortArray, count: Int, sampleRate: Int): ByteArray {
+        val dataSize = count * 2
+        val totalSize = 36 + dataSize
+        val out = ByteArrayOutputStream(44 + dataSize)
+        fun writeIntLE(v: Int) {
+            out.write(v and 0xff)
+            out.write((v shr 8) and 0xff)
+            out.write((v shr 16) and 0xff)
+            out.write((v shr 24) and 0xff)
+        }
+        fun writeShortLE(v: Int) {
+            out.write(v and 0xff)
+            out.write((v shr 8) and 0xff)
+        }
+        out.write("RIFF".toByteArray(Charsets.US_ASCII))
+        writeIntLE(totalSize)
+        out.write("WAVE".toByteArray(Charsets.US_ASCII))
+        out.write("fmt ".toByteArray(Charsets.US_ASCII))
+        writeIntLE(16)
+        writeShortLE(1)
+        writeShortLE(1)
+        writeIntLE(sampleRate)
+        writeIntLE(sampleRate * 2)
+        writeShortLE(2)
+        writeShortLE(16)
+        out.write("data".toByteArray(Charsets.US_ASCII))
+        writeIntLE(dataSize)
+        for (i in 0 until count) {
+            val s = samples[i].toInt()
+            out.write(s and 0xff)
+            out.write((s shr 8) and 0xff)
+        }
+        return out.toByteArray()
+    }
+
+    private fun transcribeWavWithGroq(wavBytes: ByteArray, groqKey: String): String? {
+        return runCatching {
+            val boundary = "----FridayBoundary${UUID.randomUUID().toString().replace("-", "")}"
+            val conn = (URL("https://api.groq.com/openai/v1/audio/transcriptions").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 12000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $groqKey")
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            }
+            BufferedOutputStream(conn.outputStream).use { out ->
+                fun writeField(name: String, value: String) {
+                    out.write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray())
+                }
+                writeField("model", "whisper-large-v3-turbo")
+                writeField("language", "en")
+                writeField("temperature", "0")
+                writeField("prompt", "Hey Jarvis. Hey Friday. Bye Jarvis. Bye Friday.")
+                out.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"utt.wav\"\r\nContent-Type: audio/wav\r\n\r\n".toByteArray())
+                out.write(wavBytes)
+                out.write("\r\n--$boundary--\r\n".toByteArray())
+            }
+            if (conn.responseCode !in 200..299) return@runCatching null
+            val raw = conn.inputStream.bufferedReader().use { it.readText() }
+            val text = JSONObject(raw).optString("text", "").trim()
+            val norm = text.lowercase(Locale.US).replace(Regex("[.?!,]+$"), "").trim()
+            val hallucinations = setOf(
+                "", "thank you", "thanks", "thanks for watching", "thank you for watching",
+                "you", "the", "uh", "um", "bye", "okay", "ok", "subtitles by",
+                "hey jarvis. hey friday. bye jarvis. bye friday",
+                "hey jarvis hey friday bye jarvis bye friday"
+            )
+            if (norm in hallucinations || (norm.contains("hey jarvis") && norm.contains("bye jarvis"))) null else text
+        }.getOrNull()
+    }
+
+    private fun handleRecognizedUtterance(spoken: String) {
+        val deferred = pendingApprovalDeferred
+        if (deferred != null && !deferred.isCompleted) {
+            val lower = spoken.lowercase(Locale.US)
+            val approved = Regex("\\b(yes|yeah|yep|ok|okay|confirm|approve|go ahead|send|do it)\\b")
+                .containsMatchIn(lower)
+            deferred.complete(approved)
+            return
+        }
+        handleHeardSpeech(spoken)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -214,6 +483,7 @@ class FridayWakeService : Service() {
         isRunning = false
         isAwake = false
         pendingGoalAfterUnlock = null
+        continuousVadJob?.cancel()
         runCatching { unregisterReceiver(screenReceiver) }
         runCatching {
             if (wakeLock?.isHeld == true) wakeLock?.release()
@@ -421,19 +691,21 @@ class FridayWakeService : Service() {
     }
 
     private fun scheduleRestart(delayMs: Long) {
-        if (destroyed || !isEnabled(this)) return
+        if (destroyed || !isEnabled(this) || usingAudioRecordVad) return
         mainHandler.removeCallbacksAndMessages(null)
         mainHandler.postDelayed({ startListeningOnce() }, delayMs)
     }
 
-    private fun personaFromMatch(target: String): String {
-        return if (target.contains("friday", ignoreCase = true)) "FRIDAY" else "JARVIS"
+    private fun personaFromMatch(match: MatchResult): String {
+        val fridayHit = match.groupValues.getOrNull(1).orEmpty().isNotBlank() ||
+            match.groupValues.getOrNull(2).orEmpty().isNotBlank()
+        return if (fridayHit) "FRIDAY" else "JARVIS"
     }
 
     private fun handleHeardSpeech(spoken: String) {
         val lower = spoken.lowercase(Locale.US).trim()
 
-        // Sleep only when currently awake (or explicitly addressed by name while awake)
+        // Sleep only when currently awake
         if (isAwake && sleepRegex.containsMatchIn(lower)) {
             val sleptPersona = activePersona
             isAwake = false
@@ -451,7 +723,7 @@ class FridayWakeService : Service() {
         if (!isAwake) {
             // Standby: strictly ignore everything until explicit wake phrase ("Hey JARVIS" or "Hey FRIDAY")
             if (wakeMatch != null) {
-                activePersona = personaFromMatch(wakeMatch.groupValues.getOrElse(1) { "FRIDAY" })
+                activePersona = personaFromMatch(wakeMatch)
                 isAwake = true
                 wakeStatusText = "$activePersona AWAKE (say \"Bye $activePersona\" to sleep)"
                 refreshNotification()
@@ -468,7 +740,7 @@ class FridayWakeService : Service() {
 
         // Already awake: allow seamless persona switch ("Hey JARVIS" / "Hey FRIDAY") or run command
         if (wakeMatch != null) {
-            val nextPersona = personaFromMatch(wakeMatch.groupValues.getOrElse(1) { activePersona })
+            val nextPersona = personaFromMatch(wakeMatch)
             val switched = nextPersona != activePersona
             activePersona = nextPersona
             wakeStatusText = "$activePersona AWAKE (say \"Bye $activePersona\" to sleep)"
@@ -596,13 +868,15 @@ class FridayWakeService : Service() {
         pendingApprovalDeferred = deferred
         speak("Approval needed: $reason. Say yes to confirm, or no to cancel.")
         delay(2800L)
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+        if (!usingAudioRecordVad) {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            }
+            runCatching { recognizer?.startListening(intent) }
+                .onFailure { if (!deferred.isCompleted) deferred.complete(false) }
         }
-        runCatching { recognizer?.startListening(intent) }
-            .onFailure { if (!deferred.isCompleted) deferred.complete(false) }
         val result = withTimeoutOrNull(12000L) { deferred.await() } ?: false
         pendingApprovalDeferred = null
         return result
