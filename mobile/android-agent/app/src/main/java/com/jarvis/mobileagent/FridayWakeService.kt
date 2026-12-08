@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -18,6 +19,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
@@ -87,6 +89,8 @@ class FridayWakeService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    @Volatile
+    private var isSpeakingTts = false
     private var isExecutingCommand = false
     private var destroyed = false
     private var pendingApprovalDeferred: CompletableDeferred<Boolean>? = null
@@ -94,7 +98,7 @@ class FridayWakeService : Service() {
     private var lastCapturedOutput: String = ""
 
     private val wakeRegex = Regex("\\b(hey|hi|ok|okay|hello)\\s+friday\\b", RegexOption.IGNORE_CASE)
-    private val sleepRegex = Regex("\\b(bye|goodbye|good\\s+bye|sleep|stop\\s+listening|standby)\\s*(friday)?\\b", RegexOption.IGNORE_CASE)
+    private val sleepRegex = Regex("\\b(bye|goodbye|good\\s+bye|sleep|stop\\s+listening|standby)\\s*(friday|jarvis)?\\b", RegexOption.IGNORE_CASE)
 
     override fun onCreate() {
         super.onCreate()
@@ -103,6 +107,21 @@ class FridayWakeService : Service() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale.US
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        isSpeakingTts = true
+                    }
+                    override fun onDone(utteranceId: String?) {
+                        isSpeakingTts = false
+                        if (!isExecutingCommand && pendingApprovalDeferred == null) {
+                            mainHandler.post { scheduleRestart(450L) }
+                        }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        isSpeakingTts = false
+                    }
+                })
                 ttsReady = true
             }
         }
@@ -134,9 +153,29 @@ class FridayWakeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun speak(text: String) {
-        if (!ttsReady) return
+        if (!ttsReady || text.isBlank()) return
+        isSpeakingTts = true
+        mainHandler.post { runCatching { recognizer?.cancel() } }
         runCatching {
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "friday_${System.currentTimeMillis()}")
+        }.onFailure {
+            isSpeakingTts = false
+        }
+    }
+
+    private fun sanitizeSpeechSummary(lastMsg: String, capturedOutput: String): String {
+        if (capturedOutput.isNotBlank()) return capturedOutput.take(280)
+        val lower = lastMsg.lowercase(Locale.US)
+        return when {
+            lower.contains("429") || lower.contains("rate limit") || lower.contains("quota") ->
+                "Sorry, I hit an AI rate limit. Try again in a moment."
+            lower.startsWith("ai error:") || lower.startsWith("error:") || lower.startsWith("failed:") ->
+                "Sorry, I couldn't complete that step."
+            lower.startsWith("reached max step") ->
+                "I stopped after reaching the step limit."
+            lastMsg.startsWith("COMPLETED:", ignoreCase = true) ->
+                lastMsg.substringAfter(":").trim().ifBlank { "Done." }.take(180)
+            else -> "Done."
         }
     }
 
@@ -198,7 +237,7 @@ class FridayWakeService : Service() {
                         deferred.complete(false)
                         return
                     }
-                    scheduleRestart(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200L else 400L)
+                    scheduleRestart(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1800L else 1500L)
                 }
 
                 override fun onResults(results: Bundle?) {
@@ -225,8 +264,24 @@ class FridayWakeService : Service() {
         startListeningOnce()
     }
 
+    private fun isMusicPlaying(): Boolean {
+        return runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.isMusicActive
+        }.getOrDefault(false)
+    }
+
     private fun startListeningOnce() {
         if (destroyed || !isEnabled(this) || isExecutingCommand) return
+        if (isSpeakingTts || tts?.isSpeaking == true) {
+            scheduleRestart(600L)
+            return
+        }
+        // Never steal audio focus from active music/YouTube while sleeping in standby
+        if (!isAwake && isMusicPlaying()) {
+            scheduleRestart(3000L)
+            return
+        }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
@@ -326,7 +381,8 @@ class FridayWakeService : Service() {
                     lastMsg
                 }
                 if (sessionTurns.size > 10) sessionTurns.removeAt(0)
-                speak(summary.take(350))
+                val spokenReply = sanitizeSpeechSummary(lastMsg, capturedOutput)
+                speak(spokenReply)
             } finally {
                 isExecutingCommand = false
                 wakeStatusText = if (isAwake) {
@@ -334,7 +390,7 @@ class FridayWakeService : Service() {
                 } else {
                     "FRIDAY Wake: Sleeping (say \"Hey FRIDAY\")"
                 }
-                scheduleRestart(500L)
+                scheduleRestart(if (isSpeakingTts) 1200L else 800L)
             }
         }
     }

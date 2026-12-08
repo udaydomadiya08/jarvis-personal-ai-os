@@ -718,7 +718,15 @@ function syncJarvisButtons() {
         if (youEl) youEl.textContent = `Sleeping: "${raw}"`;
         if (aiEl) aiEl.textContent = 'Standby · Silent until you say "Hey Jarvis".';
         setLiveOrbState("listening", 'Standby · Say "Hey Jarvis"');
-        if (handsFree && !isSpeaking) setTimeout(startListening, 800);
+        const waitForByeTts = () => {
+          if (!handsFree || isSpeaking) return;
+          if ("speechSynthesis" in window && window.speechSynthesis.speaking) {
+            setTimeout(waitForByeTts, 250);
+            return;
+          }
+          startListening();
+        };
+        setTimeout(waitForByeTts, 900);
         return;
       }
 
@@ -793,7 +801,7 @@ function syncJarvisButtons() {
         }
         const rms = Math.sqrt(sum / samples.length);
         const now = Date.now();
-        if (rms > 0.011) {
+        if (rms > 0.018) {
           if (!heardSpeech) {
             heardSpeech = true;
             const youEl = document.getElementById("liveYouText");
