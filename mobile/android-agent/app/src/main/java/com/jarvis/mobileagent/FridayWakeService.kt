@@ -295,9 +295,10 @@ class FridayWakeService : Service() {
         var speechLen = 0
 
         var capturing = false
-        var noiseFloor = 140.0
+        var noiseFloor = 160.0
         var speechStartAt = 0L
         var lastSpeechAt = 0L
+        var voicedFrames = 0
 
         Log.i("FridayWakeService", "Continuous AudioRecord VAD started (zero-gap mode)")
         try {
@@ -325,7 +326,7 @@ class FridayWakeService : Service() {
                     sumSq += v * v
                 }
                 val rms = sqrt(sumSq / read)
-                val threshold = max(160.0, min(700.0, noiseFloor * 2.0))
+                val threshold = max(250.0, min(1100.0, noiseFloor * 2.4))
 
                 if (!capturing) {
                     if (read >= preRollCap) {
@@ -345,6 +346,7 @@ class FridayWakeService : Service() {
 
                     if (rms > threshold) {
                         capturing = true
+                        voicedFrames = 1
                         speechStartAt = now
                         lastSpeechAt = now
                         speechLen = min(preRollLen, speechCap)
@@ -368,13 +370,16 @@ class FridayWakeService : Service() {
                 }
                 if (rms > threshold) {
                     lastSpeechAt = now
+                    voicedFrames += 1
                 }
 
                 if (now - lastSpeechAt >= 700L || now - speechStartAt >= 8500L || speechLen >= speechCap) {
                     val totalSamples = speechLen
+                    val frames = voicedFrames
                     speechLen = 0
+                    voicedFrames = 0
                     capturing = false
-                    if (totalSamples >= 4000) { // >= 0.25s audio
+                    if (totalSamples >= 6400 && frames >= 4) { // >= 0.40s & >= 4 voiced frames
                         val wavBytes = encodeWavPcm16(speechBuf, totalSamples, sampleRate)
                         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         val groqKey = prefs.getString("groq_key", "")?.trim().orEmpty()
@@ -448,14 +453,25 @@ class FridayWakeService : Service() {
                 writeField("model", "whisper-large-v3-turbo")
                 writeField("language", "en")
                 writeField("temperature", "0")
-                writeField("prompt", "Jarvis. Friday. Hey Friday. Bye Friday. Hey Jarvis. Bye Jarvis.")
+                writeField("response_format", "verbose_json")
+                writeField("prompt", "Jarvis, Friday.")
                 out.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"utt.wav\"\r\nContent-Type: audio/wav\r\n\r\n".toByteArray())
                 out.write(wavBytes)
                 out.write("\r\n--$boundary--\r\n".toByteArray())
             }
             if (conn.responseCode !in 200..299) return@runCatching null
             val raw = conn.inputStream.bufferedReader().use { it.readText() }
-            val text = JSONObject(raw).optString("text", "").trim()
+            val json = JSONObject(raw)
+            val segments = json.optJSONArray("segments")
+            if (segments != null && segments.length() > 0) {
+                val seg0 = segments.optJSONObject(0)
+                val noSpeech = seg0?.optDouble("no_speech_prob", 0.0) ?: 0.0
+                val avgLogProb = seg0?.optDouble("avg_logprob", 0.0) ?: 0.0
+                if (noSpeech > 0.6 || avgLogProb < -1.1) {
+                    return@runCatching null
+                }
+            }
+            val text = json.optString("text", "").trim()
             val norm = text.lowercase(Locale.US).replace(Regex("[.?!,]+$"), "").trim()
             val hallucinations = setOf(
                 "", "thank you", "thanks", "thanks for watching", "thank you for watching",
