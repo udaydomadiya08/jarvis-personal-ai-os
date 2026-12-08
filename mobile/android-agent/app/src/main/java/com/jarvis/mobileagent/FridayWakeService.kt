@@ -133,11 +133,11 @@ class FridayWakeService : Service() {
     private var lastCapturedOutput: String = ""
 
     private val wakeRegex = Regex(
-        "\\b(?:(?:hey|hi|ok|okay|yo|hello|a)[\\s,]+(friday|hriday|frieda)|(friday|hriday)\\s+(?:hey|wake\\s+up)|(?:hey|hi|ok|okay|yo|hello|a)?[\\s,]*(jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis))\\b",
+        "\\b(?:(?:hey|hi|ok|okay|yo|hello|have|a)[\\s,]+(friday|hriday|frieda|riday|frija)|(friday|hriday)\\s+(?:hey|wake\\s+up)|(?:hey|hi|ok|okay|yo|hello|a)?[\\s,]*(jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis))\\b",
         RegexOption.IGNORE_CASE
     )
     private val shortWakeRegex = Regex(
-        "\\b(friday|hriday|frieda|jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis)\\b",
+        "\\b(friday|hriday|frieda|riday|frija|jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis)\\b",
         RegexOption.IGNORE_CASE
     )
     private val sleepRegex = Regex(
@@ -287,7 +287,7 @@ class FridayWakeService : Service() {
 
         val frameSize = 1024 // ~64ms @ 16kHz
         val frame = ShortArray(frameSize)
-        val preRollCap = 6400 // 0.4s pre-roll so "Hey..." / "Bye..." is never clipped
+        val preRollCap = 10400 // 0.65s pre-roll so "Hey..." / "Bye..." is never clipped
         val preRoll = ShortArray(preRollCap)
         var preRollLen = 0
         val speechCap = sampleRate * 9 // max 9s utterance
@@ -295,7 +295,7 @@ class FridayWakeService : Service() {
         var speechLen = 0
 
         var capturing = false
-        var noiseFloor = 180.0
+        var noiseFloor = 140.0
         var speechStartAt = 0L
         var lastSpeechAt = 0L
 
@@ -311,7 +311,7 @@ class FridayWakeService : Service() {
                 val now = System.currentTimeMillis()
                 if (isSpeakingTts || tts?.isSpeaking == true || activeMediaPlayer?.isPlaying == true ||
                     (isExecutingCommand && pendingApprovalDeferred == null) ||
-                    (now - lastTtsEndedAt < 900L)
+                    (now - lastTtsEndedAt < 850L)
                 ) {
                     capturing = false
                     preRollLen = 0
@@ -325,7 +325,7 @@ class FridayWakeService : Service() {
                     sumSq += v * v
                 }
                 val rms = sqrt(sumSq / read)
-                val threshold = max(210.0, min(1400.0, noiseFloor * 2.5))
+                val threshold = max(160.0, min(700.0, noiseFloor * 2.0))
 
                 if (!capturing) {
                     if (read >= preRollCap) {
@@ -448,7 +448,7 @@ class FridayWakeService : Service() {
                 writeField("model", "whisper-large-v3-turbo")
                 writeField("language", "en")
                 writeField("temperature", "0")
-                writeField("prompt", "Jarvis, Friday.")
+                writeField("prompt", "Jarvis. Friday. Hey Friday. Bye Friday. Hey Jarvis. Bye Jarvis.")
                 out.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"utt.wav\"\r\nContent-Type: audio/wav\r\n\r\n".toByteArray())
                 out.write(wavBytes)
                 out.write("\r\n--$boundary--\r\n".toByteArray())
@@ -463,10 +463,13 @@ class FridayWakeService : Service() {
                 "jarvis, friday", "jarvis friday", "listening", "standing by",
                 "yes, jarvis listening", "yes jarvis listening",
                 "yes, friday listening", "yes friday listening",
+                "jarvis. friday. hey friday. bye friday. hey jarvis. bye jarvis",
                 "hey jarvis. hey friday. bye jarvis. bye friday",
                 "hey jarvis hey friday bye jarvis bye friday"
             )
-            if (norm in hallucinations || (norm.contains("hey jarvis") && norm.contains("bye jarvis"))) null else text
+            if (norm in hallucinations || (norm.contains("hey jarvis") && norm.contains("bye jarvis")) ||
+                (norm.contains("hey friday") && norm.contains("bye friday"))
+            ) null else text
         }.getOrNull()
     }
 
@@ -524,25 +527,24 @@ class FridayWakeService : Service() {
         mainHandler.post { runCatching { recognizer?.cancel() } }
 
         val useMale = persona.equals("JARVIS", ignoreCase = true)
-        if (useMale) {
-            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val hubUrl = prefs.getString("hub_url", "")?.trim()?.trimEnd('/').orEmpty()
-            val hubToken = prefs.getString("hub_token", "")?.trim().orEmpty()
-            if (hubUrl.startsWith("https://") && hubToken.isNotEmpty()) {
-                scope.launch(Dispatchers.IO) {
-                    val wav = fetchKokoroWav(hubUrl, hubToken, text, voice = "am_fenrir")
-                    if (wav != null && wav.isNotEmpty()) {
-                        withContext(Dispatchers.Main) {
-                            playWavBytes(wav, fallbackText = text, male = true)
-                        }
-                    } else {
-                        withContext(Dispatchers.Main) {
-                            speakWithAndroidTts(text, male = true)
-                        }
+        val voiceName = if (useMale) "am_fenrir" else "af_bella"
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val hubUrl = prefs.getString("hub_url", "")?.trim()?.trimEnd('/').orEmpty()
+        val hubToken = prefs.getString("hub_token", "")?.trim().orEmpty()
+        if (hubUrl.startsWith("https://") && hubToken.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                val wav = fetchKokoroWav(hubUrl, hubToken, text, voice = voiceName)
+                if (wav != null && wav.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        playWavBytes(wav, fallbackText = text, male = useMale)
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        speakWithAndroidTts(text, male = useMale)
                     }
                 }
-                return
             }
+            return
         }
         speakWithAndroidTts(text, male = useMale)
     }
@@ -642,9 +644,17 @@ class FridayWakeService : Service() {
                 engine.setPitch(1.06f)
                 engine.setSpeechRate(1.0f)
             }
-            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "friday_${System.currentTimeMillis()}")
+            val params = Bundle().apply {
+                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            }
+            val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, "friday_${System.currentTimeMillis()}")
+            if (rc != TextToSpeech.SUCCESS) {
+                isSpeakingTts = false
+                lastTtsEndedAt = System.currentTimeMillis()
+            }
         }.onFailure {
             isSpeakingTts = false
+            lastTtsEndedAt = System.currentTimeMillis()
         }
     }
 
@@ -834,7 +844,9 @@ class FridayWakeService : Service() {
 
     private fun personaFromMatch(match: MatchResult): String {
         val text = match.value.lowercase(Locale.US)
-        return if (text.contains("friday") || text.contains("hriday") || text.contains("frieda")) {
+        return if (text.contains("friday") || text.contains("hriday") ||
+            text.contains("frieda") || text.contains("riday") || text.contains("frija")
+        ) {
             "FRIDAY"
         } else {
             "JARVIS"
