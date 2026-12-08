@@ -158,6 +158,54 @@ async function sendTelegram(chatId, text, env) {
   }).catch(() => {});
 }
 
+async function appendCloudDeadlineToVault(env, { chatType, senderOrGroup, task }) {
+  if (!env.GITHUB_TOKEN || !env.GITHUB_VAULT_REPO || !task) return;
+  try {
+    const apiUrl = `https://api.github.com/repos/${env.GITHUB_VAULT_REPO}/contents/40-Logs/active-deadlines.json`;
+    const headers = {
+      Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+      Accept: "application/vnd.github+json",
+      "User-Agent": "jarvis-cf-worker",
+      "Content-Type": "application/json",
+    };
+    let sha = undefined;
+    let store = { tasks: [] };
+    const getResp = await fetch(apiUrl, { headers, signal: AbortSignal.timeout(6000) });
+    if (getResp.ok) {
+      const meta = await getResp.json();
+      sha = meta.sha;
+      if (meta.content) {
+        const decoded = atob(meta.content.replace(/\s+/g, ""));
+        const parsed = JSON.parse(decoded);
+        if (Array.isArray(parsed?.tasks)) store = parsed;
+      }
+    }
+    const cleanTask = String(task).replace(/\s+/g, " ").slice(0, 180);
+    if (store.tasks.some((t) => t.task === cleanTask && t.status === "open")) return;
+    store.tasks.unshift({
+      id: `cloud_${Date.now().toString(36)}`,
+      chatType,
+      senderOrGroup: String(senderOrGroup || "Cloud").slice(0, 60),
+      task: cleanTask,
+      deadline: "check alert",
+      status: "open",
+      createdAt: new Date().toISOString(),
+    });
+    store.tasks = store.tasks.slice(0, 80);
+    const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(store, null, 2))));
+    await fetch(apiUrl, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        message: `chore(cloud): record ${chatType} deadline`,
+        content: encoded,
+        ...(sha ? { sha } : {}),
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch {}
+}
+
 async function fetchCloudDeadlines(env) {
   if (!env.GITHUB_TOKEN || !env.GITHUB_VAULT_REPO) return [];
   try {
@@ -284,6 +332,11 @@ export default {
             }
             if (verdict && !/^SKIP\b/i.test(verdict.trim())) {
               await sendTelegram(env.TELEGRAM_CHAT_ID, verdict, env);
+              await appendCloudDeadlineToVault(env, {
+                chatType: "gmail",
+                senderOrGroup: email.sender || "University Email",
+                task: verdict,
+              });
             }
           })()
         );
@@ -309,6 +362,11 @@ export default {
             }
             if (verdict && !/^SKIP\b/i.test(verdict.trim())) {
               await sendTelegram(env.TELEGRAM_CHAT_ID, verdict, env);
+              await appendCloudDeadlineToVault(env, {
+                chatType: wa.isGroup ? "whatsapp_group" : "whatsapp_personal",
+                senderOrGroup: wa.sender || "WhatsApp",
+                task: verdict,
+              });
             }
           })()
         );
