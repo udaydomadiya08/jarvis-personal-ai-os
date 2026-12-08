@@ -115,13 +115,53 @@ async function readJsonBody(req) {
   return text ? JSON.parse(text) : {};
 }
 
+const authFailures = new Map();
+
+function safeTokenEquals(a, b) {
+  const bufA = Buffer.from(String(a || ""), "utf8");
+  const bufB = Buffer.from(String(b || ""), "utf8");
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function getClientIp(req) {
+  return String(
+    req.headers["cf-connecting-ip"] ||
+      req.headers["x-forwarded-for"] ||
+      req.socket?.remoteAddress ||
+      "unknown"
+  )
+    .split(",")[0]
+    .trim();
+}
+
+function isRateLimited(ip) {
+  const entry = authFailures.get(ip);
+  if (!entry) return false;
+  if (Date.now() > entry.resetAt) {
+    authFailures.delete(ip);
+    return false;
+  }
+  return entry.count >= 10;
+}
+
+function recordAuthFailure(ip) {
+  const now = Date.now();
+  const entry = authFailures.get(ip);
+  if (!entry || now > entry.resetAt) {
+    authFailures.set(ip, { count: 1, resetAt: now + 5 * 60 * 1000 });
+  } else {
+    entry.count += 1;
+  }
+}
+
 function isAuthorized(req, urlObj) {
   const auth = req.headers.authorization || "";
-  if (auth.startsWith("Bearer ") && auth.slice(7).trim() === HUB_TOKEN) {
+  if (auth.startsWith("Bearer ") && safeTokenEquals(auth.slice(7).trim(), HUB_TOKEN)) {
     return true;
   }
   const qToken = urlObj.searchParams.get("token");
-  return qToken === HUB_TOKEN;
+  return safeTokenEquals(qToken, HUB_TOKEN);
 }
 
 const MIME_TYPES = {
@@ -145,6 +185,8 @@ function serveStatic(res, reqPath) {
   res.writeHead(200, {
     "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
     "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
   });
   fs.createReadStream(resolved).pipe(res);
 }
@@ -166,9 +208,16 @@ const server = http.createServer(async (req, res) => {
     return serveStatic(res, pathname);
   }
 
+  const clientIp = getClientIp(req);
+  if (isRateLimited(clientIp)) {
+    return sendJson(res, 429, { error: "Too many failed auth attempts — blocked for 5 minutes" });
+  }
+
   if (!isAuthorized(req, urlObj)) {
+    recordAuthFailure(clientIp);
     return sendJson(res, 401, { error: "Unauthorized — valid token required" });
   }
+  authFailures.delete(clientIp);
 
   try {
     if (req.method === "GET" && pathname === "/api/events") {
