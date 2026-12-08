@@ -40,6 +40,9 @@ Rules:
 7. Only return action="fail" if you have already tried open_app / open_url / scroll / back and are genuinely blocked.
 """.trimIndent()
 
+    @Volatile
+    private var preferredProvider: String? = null
+
     suspend fun decideNextAction(
         goal: String,
         snapshot: ScreenSnapshot,
@@ -62,39 +65,44 @@ Rules:
         }
 
         val errors = mutableListOf<String>()
-
-        if (config.geminiKey.isNotBlank()) {
-            callGemini(config.geminiKey.trim(), userPrompt)
-                .onSuccess { return@withContext Result.success("Gemini" to it) }
-                .onFailure { errors.add("Gemini: ${it.message}") }
+        val order = buildList {
+            preferredProvider?.let { add(it) }
+            listOf("Gemini", "Groq", "OpenRouter", "Local").forEach { if (it !in this) add(it) }
         }
 
-        if (config.groqKey.isNotBlank()) {
-            callOpenAiCompatible(
-                endpoint = "https://api.groq.com/openai/v1/chat/completions",
-                apiKey = config.groqKey.trim(),
-                model = "llama-3.3-70b-versatile",
-                userPrompt = userPrompt
-            )
-                .onSuccess { return@withContext Result.success("Groq" to it) }
-                .onFailure { errors.add("Groq: ${it.message}") }
-        }
-
-        if (config.openRouterKey.isNotBlank()) {
-            callOpenAiCompatible(
-                endpoint = "https://openrouter.ai/api/v1/chat/completions",
-                apiKey = config.openRouterKey.trim(),
-                model = "openrouter/free",
-                userPrompt = userPrompt
-            )
-                .onSuccess { return@withContext Result.success("OpenRouter" to it) }
-                .onFailure { errors.add("OpenRouter: ${it.message}") }
-        }
-
-        if (config.localEndpoint.isNotBlank()) {
-            callLocalBridge(config.localEndpoint.trim(), goal, userPrompt)
-                .onSuccess { return@withContext Result.success("Local" to it) }
-                .onFailure { errors.add("Local: ${it.message}") }
+        for (provider in order) {
+            when (provider) {
+                "Gemini" -> if (config.geminiKey.isNotBlank()) {
+                    callGemini(config.geminiKey.trim(), userPrompt)
+                        .onSuccess { preferredProvider = "Gemini"; return@withContext Result.success("Gemini" to it) }
+                        .onFailure { errors.add("Gemini: ${it.message}") }
+                }
+                "Groq" -> if (config.groqKey.isNotBlank()) {
+                    callOpenAiCompatible(
+                        endpoint = "https://api.groq.com/openai/v1/chat/completions",
+                        apiKey = config.groqKey.trim(),
+                        model = "llama-3.3-70b-versatile",
+                        userPrompt = userPrompt
+                    )
+                        .onSuccess { preferredProvider = "Groq"; return@withContext Result.success("Groq" to it) }
+                        .onFailure { errors.add("Groq: ${it.message}") }
+                }
+                "OpenRouter" -> if (config.openRouterKey.isNotBlank()) {
+                    callOpenAiCompatible(
+                        endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                        apiKey = config.openRouterKey.trim(),
+                        model = "openrouter/free",
+                        userPrompt = userPrompt
+                    )
+                        .onSuccess { preferredProvider = "OpenRouter"; return@withContext Result.success("OpenRouter" to it) }
+                        .onFailure { errors.add("OpenRouter: ${it.message}") }
+                }
+                "Local" -> if (config.localEndpoint.isNotBlank()) {
+                    callLocalBridge(config.localEndpoint.trim(), goal, userPrompt)
+                        .onSuccess { preferredProvider = "Local"; return@withContext Result.success("Local" to it) }
+                        .onFailure { errors.add("Local: ${it.message}") }
+                }
+            }
         }
 
         if (errors.isEmpty()) {
@@ -162,7 +170,7 @@ Rules:
         urlStr: String,
         body: String,
         headers: Map<String, String>,
-        timeoutMs: Int = 25000
+        timeoutMs: Int = 12000
     ): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"

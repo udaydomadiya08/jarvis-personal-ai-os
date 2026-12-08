@@ -79,7 +79,7 @@ class AgentRunner(
             onLog("Step $step [EXECUTE] $execResult")
             history.add("Step $step: ${action.action} -> $execResult")
 
-            delay(900)
+            delay(if (action.action.lowercase() in setOf("open_app", "open_url")) 1800L else 900L)
         }
 
         onLog("Reached max step limit (${config.maxSteps}). Stopped.")

@@ -12,6 +12,7 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -46,15 +47,27 @@ class JarvisAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    private fun resolveActiveRoot(): AccessibilityNodeInfo? {
+        rootInActiveWindow?.let { return it }
+        return runCatching {
+            windows.firstOrNull {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive && it.root != null
+            }?.root ?: windows.firstOrNull {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root != null
+            }?.root ?: windows.firstOrNull { it.root != null }?.root
+        }.getOrNull()
+    }
+
     fun dumpScreenSnapshot(): ScreenSnapshot {
-        val root = rootInActiveWindow ?: return ScreenSnapshot("unknown", emptyList(), false, false)
+        val apps = getInstalledAppNames()
+        val root = resolveActiveRoot() ?: return ScreenSnapshot("unknown", emptyList(), false, false, apps)
         val pkg = root.packageName?.toString() ?: "unknown"
         val isSensitivePkg = ApprovalGate.isSensitivePackage(pkg)
         val collected = mutableListOf<UiElement>()
         var hasPassword = false
 
         fun traverse(node: AccessibilityNodeInfo?) {
-            if (node == null || collected.size >= 120) return
+            if (node == null || collected.size >= 180) return
             val rect = Rect()
             node.getBoundsInScreen(rect)
             val text = node.text?.toString()?.trim() ?: ""
@@ -137,7 +150,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             "type" -> {
                 val inputText = action.text ?: return "FAILED: Missing text"
                 val targetIdx = action.index
-                val node = if (targetIdx != null) findNodeBySnapshotIndex(targetIdx, snapshot) else findFocusedOrFirstEditable(rootInActiveWindow)
+                val node = if (targetIdx != null) findNodeBySnapshotIndex(targetIdx, snapshot) else findFocusedOrFirstEditable(resolveActiveRoot())
                 if (node != null) {
                     val args = Bundle().apply {
                         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, inputText)
@@ -197,7 +210,7 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     private fun findNodeBySnapshotIndex(index: Int, snapshot: ScreenSnapshot): AccessibilityNodeInfo? {
         val target = snapshot.elements.firstOrNull { it.index == index } ?: return null
-        val root = rootInActiveWindow ?: return null
+        val root = resolveActiveRoot() ?: return null
         var match: AccessibilityNodeInfo? = null
 
         fun search(node: AccessibilityNodeInfo?) {
@@ -297,7 +310,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         val node = if (targetIdx != null) {
             findNodeBySnapshotIndex(targetIdx, snapshot)
         } else {
-            findFocusedOrFirstEditable(rootInActiveWindow)
+            findFocusedOrFirstEditable(resolveActiveRoot())
         } ?: return "FAILED: No editable field found to paste into"
 
         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
