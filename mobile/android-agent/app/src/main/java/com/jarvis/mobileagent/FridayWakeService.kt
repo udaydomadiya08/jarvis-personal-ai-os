@@ -12,9 +12,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
@@ -44,6 +46,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -113,6 +117,7 @@ class FridayWakeService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var activeMediaPlayer: MediaPlayer? = null
     @Volatile
     private var isSpeakingTts = false
     @Volatile
@@ -300,9 +305,9 @@ class FridayWakeService : Service() {
                     continue
                 }
                 val now = System.currentTimeMillis()
-                if (isSpeakingTts || tts?.isSpeaking == true ||
+                if (isSpeakingTts || tts?.isSpeaking == true || activeMediaPlayer?.isPlaying == true ||
                     (isExecutingCommand && pendingApprovalDeferred == null) ||
-                    (now - lastTtsEndedAt < 500L)
+                    (now - lastTtsEndedAt < 900L)
                 ) {
                     capturing = false
                     preRollLen = 0
@@ -439,7 +444,7 @@ class FridayWakeService : Service() {
                 writeField("model", "whisper-large-v3-turbo")
                 writeField("language", "en")
                 writeField("temperature", "0")
-                writeField("prompt", "Hey Jarvis. Hey Friday. Bye Jarvis. Bye Friday.")
+                writeField("prompt", "Jarvis, Friday.")
                 out.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"utt.wav\"\r\nContent-Type: audio/wav\r\n\r\n".toByteArray())
                 out.write(wavBytes)
                 out.write("\r\n--$boundary--\r\n".toByteArray())
@@ -451,6 +456,9 @@ class FridayWakeService : Service() {
             val hallucinations = setOf(
                 "", "thank you", "thanks", "thanks for watching", "thank you for watching",
                 "you", "the", "uh", "um", "bye", "okay", "ok", "subtitles by",
+                "jarvis, friday", "jarvis friday", "listening", "standing by",
+                "yes, jarvis listening", "yes jarvis listening",
+                "yes, friday listening", "yes friday listening",
                 "hey jarvis. hey friday. bye jarvis. bye friday",
                 "hey jarvis hey friday bye jarvis bye friday"
             )
@@ -493,6 +501,11 @@ class FridayWakeService : Service() {
             runCatching { recognizer?.destroy() }
             recognizer = null
         }
+        runCatching {
+            activeMediaPlayer?.stop()
+            activeMediaPlayer?.release()
+        }
+        activeMediaPlayer = null
         runCatching { tts?.shutdown() }
         scope.cancel()
         wakeStatusText = "FRIDAY Wake: Off"
@@ -501,12 +514,131 @@ class FridayWakeService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun speak(text: String) {
-        if (!ttsReady || text.isBlank()) return
+    private fun speak(text: String, persona: String = activePersona) {
+        if (text.isBlank()) return
         isSpeakingTts = true
         mainHandler.post { runCatching { recognizer?.cancel() } }
+
+        val useMale = persona.equals("JARVIS", ignoreCase = true)
+        if (useMale) {
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val hubUrl = prefs.getString("hub_url", "")?.trim()?.trimEnd('/').orEmpty()
+            val hubToken = prefs.getString("hub_token", "")?.trim().orEmpty()
+            if (hubUrl.startsWith("https://") && hubToken.isNotEmpty()) {
+                scope.launch(Dispatchers.IO) {
+                    val wav = fetchKokoroWav(hubUrl, hubToken, text, voice = "am_fenrir")
+                    if (wav != null && wav.isNotEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            playWavBytes(wav, fallbackText = text, male = true)
+                        }
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            speakWithAndroidTts(text, male = true)
+                        }
+                    }
+                }
+                return
+            }
+        }
+        speakWithAndroidTts(text, male = useMale)
+    }
+
+    private fun fetchKokoroWav(hubUrl: String, hubToken: String, text: String, voice: String): ByteArray? {
+        return runCatching {
+            val conn = (URL("$hubUrl/api/tts").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 3500
+                readTimeout = 5000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $hubToken")
+                setRequestProperty("Content-Type", "application/json")
+            }
+            val body = JSONObject().apply {
+                put("text", text.take(500))
+                put("voice", voice)
+                put("speed", 1.0)
+            }.toString()
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) return@runCatching null
+            conn.inputStream.use { it.readBytes() }
+        }.getOrNull()
+    }
+
+    private fun playWavBytes(wav: ByteArray, fallbackText: String, male: Boolean) {
+        val tmpFile = runCatching {
+            File(cacheDir, "jarvis_tts_${System.currentTimeMillis()}.wav").also { f ->
+                FileOutputStream(f).use { it.write(wav) }
+            }
+        }.getOrNull()
+        if (tmpFile == null) {
+            speakWithAndroidTts(fallbackText, male = male)
+            return
+        }
         runCatching {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "friday_${System.currentTimeMillis()}")
+            activeMediaPlayer?.stop()
+            activeMediaPlayer?.release()
+            activeMediaPlayer = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setDataSource(tmpFile.absolutePath)
+                setOnCompletionListener { mp ->
+                    runCatching { mp.release() }
+                    if (activeMediaPlayer === mp) activeMediaPlayer = null
+                    tmpFile.delete()
+                    isSpeakingTts = false
+                    lastTtsEndedAt = System.currentTimeMillis()
+                    if (!usingAudioRecordVad && !isExecutingCommand && pendingApprovalDeferred == null) {
+                        scheduleRestart(450L)
+                    }
+                }
+                setOnErrorListener { mp, _, _ ->
+                    runCatching { mp.release() }
+                    if (activeMediaPlayer === mp) activeMediaPlayer = null
+                    tmpFile.delete()
+                    isSpeakingTts = false
+                    lastTtsEndedAt = System.currentTimeMillis()
+                    true
+                }
+                prepare()
+                start()
+            }
+        }.onFailure {
+            tmpFile.delete()
+            speakWithAndroidTts(fallbackText, male = male)
+        }
+    }
+
+    private fun speakWithAndroidTts(text: String, male: Boolean) {
+        if (!ttsReady || text.isBlank()) {
+            isSpeakingTts = false
+            return
+        }
+        runCatching {
+            val engine = tts ?: return@runCatching
+            if (male) {
+                val maleVoice = engine.voices?.firstOrNull { v ->
+                    v.locale.language == "en" && !v.isNetworkConnectionRequired && (
+                        v.name.contains("male", ignoreCase = true) ||
+                            v.name.contains("-iom", ignoreCase = true) ||
+                            v.name.contains("-iol", ignoreCase = true) ||
+                            v.name.contains("-tpf", ignoreCase = true) ||
+                            v.name.contains("-gba", ignoreCase = true) ||
+                            v.name.contains("-sfg", ignoreCase = true)
+                        )
+                }
+                if (maleVoice != null) engine.voice = maleVoice
+                engine.setPitch(0.76f)
+                engine.setSpeechRate(1.0f)
+            } else {
+                engine.voice = engine.defaultVoice
+                engine.setPitch(1.06f)
+                engine.setSpeechRate(1.0f)
+            }
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "friday_${System.currentTimeMillis()}")
         }.onFailure {
             isSpeakingTts = false
         }
@@ -716,7 +848,7 @@ class FridayWakeService : Service() {
                 wakeStatusText = "Sleeping (say \"Hey JARVIS\" or \"Hey FRIDAY\")"
                 refreshNotification()
                 Log.i("FridayWakeService", "Sleep command heard ($sleptPersona): $spoken")
-                speak("Standing by.")
+                speak("Standing by.", persona = sleptPersona)
             }
             return
         }
