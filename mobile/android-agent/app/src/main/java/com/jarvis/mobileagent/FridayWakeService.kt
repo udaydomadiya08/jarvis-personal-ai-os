@@ -268,7 +268,7 @@ class FridayWakeService : Service() {
         scope.launch {
             try {
                 val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val config = AgentConfig(
+                val config = ProviderConfig(
                     geminiKey = prefs.getString("gemini_key", "") ?: "",
                     groqKey = prefs.getString("groq_key", "") ?: "",
                     openRouterKey = prefs.getString("openrouter_key", "") ?: "",
