@@ -91,8 +91,21 @@ class JarvisAccessibilityService : AccessibilityService() {
             packageName = pkg,
             elements = collected,
             isSensitivePackage = isSensitivePkg,
-            hasPasswordField = hasPassword
+            hasPasswordField = hasPassword,
+            installedApps = getInstalledAppNames()
         )
+    }
+
+    private fun getInstalledAppNames(): List<String> {
+        val pm = packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+        return runCatching {
+            pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
+                .map { it.loadLabel(pm).toString().trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .sorted()
+        }.getOrDefault(emptyList())
     }
 
     suspend fun executeAction(action: AgentAction, snapshot: ScreenSnapshot): String {
@@ -159,6 +172,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             "recents" -> if (performGlobalAction(GLOBAL_ACTION_RECENTS)) "Opened RECENTS" else "FAILED: RECENTS"
             "notifications" -> if (performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)) "Opened NOTIFICATIONS" else "FAILED: NOTIFICATIONS"
             "open_app" -> launchAppByNameOrPackage(action.app ?: "")
+            "open_url" -> openUrl(action.text ?: "")
             else -> "NOOP: ${action.action}"
         }
     }
@@ -226,20 +240,34 @@ class JarvisAccessibilityService : AccessibilityService() {
         val matched = apps.firstOrNull {
             it.loadLabel(pm).toString().trim().lowercase() == q
         } ?: apps.firstOrNull {
-            it.loadLabel(pm).toString().trim().lowercase().startsWith(q)
-        } ?: apps.filter {
-            val label = it.loadLabel(pm).toString().lowercase()
-            val pkg = it.activityInfo.packageName.lowercase()
-            label.contains(q) || pkg.contains(q)
-        }.minByOrNull {
-            it.loadLabel(pm).toString().length
-        } ?: return "FAILED: App '$query' not found"
+            val label = it.loadLabel(pm).toString().trim().lowercase()
+            label.startsWith("$q ") || label.endsWith(" $q")
+        } ?: apps.firstOrNull {
+            it.activityInfo.packageName.lowercase() == q
+        } ?: return "FAILED: App '$query' is not installed on this device"
 
         val launch = pm.getLaunchIntentForPackage(matched.activityInfo.packageName)
             ?: return "FAILED: Cannot launch ${matched.activityInfo.packageName}"
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         startActivity(launch)
         return "Opened ${matched.loadLabel(pm)}"
+    }
+
+    private fun openUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return "FAILED: Empty URL"
+        val normalized = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(normalized)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            "Opened URL $normalized"
+        }.getOrElse { "FAILED: Could not open URL $normalized (${it.message})" }
     }
 
     private suspend fun performTap(x: Float, y: Float, durationMs: Long): Boolean {

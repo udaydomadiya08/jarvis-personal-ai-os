@@ -40,10 +40,14 @@ data class ScreenSnapshot(
     val packageName: String,
     val elements: List<UiElement>,
     val isSensitivePackage: Boolean,
-    val hasPasswordField: Boolean
+    val hasPasswordField: Boolean,
+    val installedApps: List<String> = emptyList()
 ) {
     fun toPromptText(): String {
-        val header = "Package: $packageName | Elements: ${elements.size}"
+        val appsLine = if (installedApps.isNotEmpty()) {
+            "Installed Apps: ${installedApps.joinToString(", ")}\n"
+        } else ""
+        val header = "${appsLine}Package: $packageName | Elements: ${elements.size}"
         val body = elements.joinToString("\n") { it.toPromptLine() }
         return "$header\n$body"
     }

@@ -18,19 +18,20 @@ You receive the user's goal, recent action history, and the current screen's ind
 Respond with ONLY a single valid JSON object (no markdown, no extra text):
 {
   "thought": "short reasoning about what you see and what to do next",
-  "action": "tap | double_tap | long_press | type | scroll | back | home | recents | notifications | open_app | wait | done | fail",
+  "action": "tap | double_tap | long_press | type | scroll | back | home | recents | notifications | open_app | open_url | wait | done | fail",
   "index": 0,
-  "text": "text to type when action is type",
+  "text": "text to type when action is type, OR full https:// URL when action is open_url",
   "app": "app name or package when action is open_app",
   "direction": "down | up | left | right",
   "reason": "summary when action is done or fail"
 }
 Rules:
-1. To open or switch to ANY app (e.g. YouTube, WhatsApp, Settings, Chrome, Instagram), ALWAYS use action="open_app" with "app": "<app name>" immediately — NEVER fail because an app icon/widget isn't visible on the current screen.
-2. Prefer element "index" for tap/type. Only omit optional fields that aren't needed.
-3. Never guess passwords. Never perform payments/deletes without letting the approval gate ask.
-4. If the goal is already achieved on screen, return action="done" with a concise reason.
-5. Only return action="fail" if you have already tried open_app / scroll / back and are genuinely blocked.
+1. Check "Installed Apps" first! To open an installed app, use action="open_app" with its exact name from Installed Apps.
+2. If a requested service (e.g. YouTube) is NOT in Installed Apps, open it in the browser using action="open_url" (e.g. "https://www.youtube.com" or "https://www.youtube.com/results?search_query=...") — NEVER open an unrelated app like YT Studio.
+3. Prefer element "index" for tap/type. Only omit optional fields that aren't needed.
+4. Never guess passwords. Never perform payments/deletes without letting the approval gate ask.
+5. If the goal is already achieved on screen, return action="done" with a concise reason.
+6. Only return action="fail" if you have already tried open_app / open_url / scroll / back and are genuinely blocked.
 """.trimIndent()
 
     suspend fun decideNextAction(
