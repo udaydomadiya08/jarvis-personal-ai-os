@@ -705,17 +705,19 @@ class FridayWakeService : Service() {
     private fun handleHeardSpeech(spoken: String) {
         val lower = spoken.lowercase(Locale.US).trim()
 
-        // Sleep only when currently awake
-        if (isAwake && sleepRegex.containsMatchIn(lower)) {
-            val sleptPersona = activePersona
-            isAwake = false
-            pendingGoalAfterUnlock = null
-            sessionTurns.clear()
-            lastCapturedOutput = ""
-            wakeStatusText = "Sleeping (say \"Hey JARVIS\" or \"Hey FRIDAY\")"
-            refreshNotification()
-            Log.i("FridayWakeService", "Sleep command heard ($sleptPersona): $spoken")
-            speak("Standing by.")
+        // Always check sleep phrases first so "Bye Jarvis" / "Bye Friday" can never wake while sleeping
+        if (sleepRegex.containsMatchIn(lower)) {
+            if (isAwake) {
+                val sleptPersona = activePersona
+                isAwake = false
+                pendingGoalAfterUnlock = null
+                sessionTurns.clear()
+                lastCapturedOutput = ""
+                wakeStatusText = "Sleeping (say \"Hey JARVIS\" or \"Hey FRIDAY\")"
+                refreshNotification()
+                Log.i("FridayWakeService", "Sleep command heard ($sleptPersona): $spoken")
+                speak("Standing by.")
+            }
             return
         }
 
