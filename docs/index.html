@@ -2,21 +2,31 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="theme-color" content="#0b0f17" />
-  <title>JARVIS Hub Launcher</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <title>JARVIS Hub</title>
   <style>
-    body {
+    html, body {
       margin: 0;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      padding: 0;
+      width: 100%;
+      height: 100%;
       background: #0b0f17;
       color: #e5e7eb;
       font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+    }
+    #loader {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
       padding: 24px;
       text-align: center;
+      z-index: 2;
+      background: #0b0f17;
     }
     .card {
       max-width: 380px;
@@ -38,19 +48,41 @@
       font-weight: 600;
       cursor: pointer;
     }
+    #hubFrame {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: none;
+      z-index: 1;
+      background: #0b0f17;
+    }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h2>JARVIS Hub</h2>
-    <p id="status">Connecting to your live MacBook tunnel...</p>
-    <button id="retryBtn" style="display:none" onclick="connect()">Retry</button>
+  <div id="loader">
+    <div class="card">
+      <h2>JARVIS Hub</h2>
+      <p id="status">Connecting to your live MacBook tunnel...</p>
+      <button id="retryBtn" style="display:none" onclick="connect()">Retry</button>
+    </div>
   </div>
+  <iframe
+    id="hubFrame"
+    allow="microphone; camera; clipboard-read; clipboard-write; autoplay"
+    title="JARVIS Hub"
+  ></iframe>
   <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+    }
     const GIST_ID = "5f721252528edcd461a140b80b8ac23c";
     async function connect() {
+      const loader = document.getElementById("loader");
       const status = document.getElementById("status");
       const retry = document.getElementById("retryBtn");
+      const frame = document.getElementById("hubFrame");
       retry.style.display = "none";
       status.textContent = "Resolving live MacBook tunnel...";
       try {
@@ -64,8 +96,12 @@
           ""
         ).trim();
         if (url && /^https:\/\/[a-z0-9-]+\.trycloudflare\.com/i.test(url)) {
-          status.textContent = "Opening JARVIS Hub...";
-          window.location.replace(url);
+          frame.onload = () => {
+            loader.style.display = "none";
+          };
+          frame.style.display = "block";
+          frame.src = url;
+          setTimeout(() => { loader.style.display = "none"; }, 2500);
           return;
         }
         throw new Error("No active tunnel URL found yet.");

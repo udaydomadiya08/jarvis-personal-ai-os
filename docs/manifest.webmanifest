@@ -1,0 +1,17 @@
+{
+  "name": "JARVIS Hub",
+  "short_name": "JARVIS",
+  "description": "Always-on JARVIS Command Center",
+  "start_url": "/jarvis-personal-ai-os/",
+  "scope": "/jarvis-personal-ai-os/",
+  "display": "standalone",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='40' fill='%230b0f17'/%3E%3Ccircle cx='96' cy='96' r='54' fill='none' stroke='%2338bdf8' stroke-width='12'/%3E%3Ccircle cx='96' cy='96' r='18' fill='%2338bdf8'/%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    }
+  ]
+}
