@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="theme-color" content="#0b0f17" />
+  <title>JARVIS Hub Launcher</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0b0f17;
+      color: #e5e7eb;
+      font-family: system-ui, -apple-system, sans-serif;
+      padding: 24px;
+      text-align: center;
+    }
+    .card {
+      max-width: 380px;
+      width: 100%;
+      background: #111827;
+      border: 1px solid #1f2937;
+      border-radius: 16px;
+      padding: 24px;
+    }
+    h2 { margin: 0 0 8px; color: #38bdf8; }
+    p { margin: 0 0 16px; color: #9ca3af; font-size: 14px; line-height: 1.5; }
+    button {
+      background: #0284c7;
+      color: #fff;
+      border: 0;
+      border-radius: 10px;
+      padding: 10px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>JARVIS Hub</h2>
+    <p id="status">Connecting to your live MacBook tunnel...</p>
+    <button id="retryBtn" style="display:none" onclick="connect()">Retry</button>
+  </div>
+  <script>
+    const GIST_ID = "5f721252528edcd461a140b80b8ac23c";
+    async function connect() {
+      const status = document.getElementById("status");
+      const retry = document.getElementById("retryBtn");
+      retry.style.display = "none";
+      status.textContent = "Resolving live MacBook tunnel...";
+      try {
+        const res = await fetch(`https://api.github.com/gists/${GIST_ID}?t=${Date.now()}`, {
+          cache: "no-store",
+        });
+        const gist = await res.json();
+        const url = (
+          gist?.files?.["tunnel-url"]?.content ||
+          Object.values(gist?.files || {})[0]?.content ||
+          ""
+        ).trim();
+        if (url && /^https:\/\/[a-z0-9-]+\.trycloudflare\.com/i.test(url)) {
+          status.textContent = "Opening JARVIS Hub...";
+          window.location.replace(url);
+          return;
+        }
+        throw new Error("No active tunnel URL found yet.");
+      } catch (e) {
+        status.textContent = "MacBook Hub looks asleep or unreachable right now.";
+        retry.style.display = "inline-block";
+      }
+    }
+    connect();
+  </script>
+</body>
+</html>
