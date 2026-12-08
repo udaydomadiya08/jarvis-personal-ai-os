@@ -25,6 +25,9 @@ class JarvisAccessibilityService : AccessibilityService() {
         var instance: JarvisAccessibilityService? = null
             private set
 
+        @Volatile
+        var lastCopiedText: String = ""
+
         val emergencyStopped = AtomicBoolean(false)
     }
 
@@ -302,6 +305,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                 ?.text
             ?: return "FAILED: No text provided or found on screen to copy"
 
+        lastCopiedText = textToCopy
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("FRIDAY Output", textToCopy))
         return "Copied ${textToCopy.length} chars to clipboard"
@@ -360,7 +364,10 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     private suspend fun pasteFromClipboard(targetIdx: Int?, snapshot: ScreenSnapshot): String {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        val sysClip = runCatching {
+            cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        }.getOrDefault("")
+        val clipText = sysClip.ifBlank { lastCopiedText }
         if (clipText.isBlank()) return "FAILED: Clipboard is empty"
 
         val node = if (targetIdx != null) {
@@ -379,8 +386,11 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     private fun shareText(explicitText: String?, targetApp: String?): String {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val sysClip = runCatching {
+            cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        }.getOrDefault("")
         val textToShare = explicitText?.trim().takeIf { !it.isNullOrEmpty() }
-            ?: cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            ?: sysClip.ifBlank { lastCopiedText }
         if (textToShare.isBlank()) return "FAILED: No text or clipboard content to share"
 
         val intent = Intent(Intent.ACTION_SEND).apply {

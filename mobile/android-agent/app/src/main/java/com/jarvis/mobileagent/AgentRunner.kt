@@ -45,6 +45,7 @@ class AgentRunner(
                 "done" -> {
                     val out = action.output?.trim().orEmpty()
                     if (out.isNotEmpty()) {
+                        JarvisAccessibilityService.lastCopiedText = out
                         onOutputCaptured(out)
                     }
                     onLog("COMPLETED: ${action.reason ?: action.thought}")
