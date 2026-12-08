@@ -84,17 +84,26 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnSettings).setOnClickListener {
             showSettingsDialog()
         }
+
+        AccessibilityKeepAlive.ensureAccessibilityEnabled(this)
+        AccessibilityKeepAlive.startKeepAlive(this)
     }
 
     override fun onResume() {
         super.onResume()
+        AccessibilityKeepAlive.ensureAccessibilityEnabled(this)
         refreshStatus()
     }
 
     private fun refreshStatus() {
         val enabled = JarvisAccessibilityService.instance != null
+        val selfHeal = AccessibilityKeepAlive.hasWriteSecureSettings(this)
         tvStatus.text = if (enabled) {
-            "Accessibility: ACTIVE (Ready to operate phone)"
+            if (selfHeal) {
+                "Accessibility: ACTIVE (Always-On Self-Heal Armed)"
+            } else {
+                "Accessibility: ACTIVE (Grant WRITE_SECURE_SETTINGS via ADB for Always-On Self-Heal)"
+            }
         } else {
             "Accessibility: OFF — Tap 'Enable Accessibility' -> Installed apps -> JARVIS Mobile Agent"
         }

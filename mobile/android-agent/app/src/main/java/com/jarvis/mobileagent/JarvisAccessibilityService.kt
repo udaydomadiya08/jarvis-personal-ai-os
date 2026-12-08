@@ -26,6 +26,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        AccessibilityKeepAlive.startKeepAlive(applicationContext)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -38,6 +39,7 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        AccessibilityKeepAlive.ensureAccessibilityEnabled(applicationContext)
         super.onDestroy()
     }
 
