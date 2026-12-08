@@ -164,6 +164,20 @@ function isAuthorized(req, urlObj) {
   return safeTokenEquals(qToken, HUB_TOKEN);
 }
 
+function isAllowedOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const u = new URL(origin);
+    if (u.hostname === "127.0.0.1" || u.hostname === "localhost") return true;
+    if (origin === "https://udaydomadiya08.github.io") return true;
+    if (req.headers.host && u.host === req.headers.host) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
@@ -207,6 +221,10 @@ const server = http.createServer(async (req, res) => {
 
   if (!pathname.startsWith("/api/")) {
     return serveStatic(res, pathname);
+  }
+
+  if (!isAllowedOrigin(req)) {
+    return sendJson(res, 403, { error: "Forbidden — untrusted origin" });
   }
 
   const clientIp = getClientIp(req);
@@ -622,7 +640,7 @@ const server = http.createServer(async (req, res) => {
 
     return sendJson(res, 404, { error: "Unknown API route" });
   } catch (err) {
-    return sendJson(res, 500, { error: err.message });
+    return sendJson(res, 500, { error: "Internal server error" });
   }
 });
 

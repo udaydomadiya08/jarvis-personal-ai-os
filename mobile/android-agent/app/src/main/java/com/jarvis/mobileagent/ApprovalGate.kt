@@ -9,7 +9,15 @@ object ApprovalGate {
         "com.whatsapp.payments",
         "com.android.vending",
         "com.samsung.android.spay",
-        "com.samsung.android.samsungpass"
+        "com.samsung.android.samsungpass",
+        "com.google.android.apps.authenticator2",
+        "com.authy.authy",
+        "com.x8bit.bitwarden",
+        "com.onepassword.android",
+        "com.lastpass.lpandroid",
+        "com.binance.dev",
+        "com.coinbase.android",
+        "io.metamask"
     )
 
     private val AI_ASSISTANT_PACKAGES = setOf(
@@ -19,9 +27,10 @@ object ApprovalGate {
     )
 
     private val SENSITIVE_KEYWORDS = listOf(
-        "send", "pay", "transfer", "upi", "pin", "delete", "uninstall",
-        "erase", "format", "remove", "confirm payment", "place order",
-        "checkout", "allow", "grant", "submit"
+        "send", "pay", "transfer", "upi", "pin", "otp", "verification code",
+        "passcode", "cvv", "delete", "uninstall", "erase", "format", "remove",
+        "confirm payment", "place order", "checkout", "allow", "grant",
+        "submit", "install", "factory reset", "device admin", "accessibility", "export"
     )
 
     fun isSensitivePackage(packageName: String): Boolean {
@@ -30,7 +39,10 @@ object ApprovalGate {
             lower.contains("bank") ||
             lower.contains("wallet") ||
             lower.contains("upi") ||
-            lower.contains("pay")
+            lower.contains("pay") ||
+            lower.contains("authenticator") ||
+            lower.contains("1password") ||
+            lower.contains("bitwarden")
     }
 
     fun requiresUserApproval(action: AgentAction, snapshot: ScreenSnapshot): String? {
