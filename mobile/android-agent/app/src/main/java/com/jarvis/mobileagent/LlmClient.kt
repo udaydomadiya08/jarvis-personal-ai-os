@@ -27,7 +27,8 @@ Respond with ONLY a single valid JSON object (no markdown, no extra text):
   "output": "optional full AI/document output text to speak/save for follow-up when action is done"
 }
 Rules:
-1. Check "Installed Apps" first! To open an installed app, use action="open_app" with its exact name from Installed Apps.
+1. You are ALREADY running! NEVER tap "Run AI Agent" or interact with FRIDAY's own UI (com.jarvis.mobileagent) — immediately call open_app or open_url to start the task.
+2. Check "Installed Apps" first! To open an installed app, use action="open_app" with its exact name from Installed Apps.
 2. If a requested service (e.g. YouTube) is NOT in Installed Apps, open it in the browser using action="open_url" (e.g. "https://www.youtube.com") — NEVER open an unrelated app like YT Studio.
 3. Prefer element "index" for tap/type/paste. Only omit optional fields that aren't needed.
 4. Multi-app document workflow:
@@ -73,14 +74,20 @@ Rules:
         for (provider in order) {
             when (provider) {
                 "Groq" -> if (config.groqKey.isNotBlank()) {
-                    callOpenAiCompatible(
-                        endpoint = "https://api.groq.com/openai/v1/chat/completions",
-                        apiKey = config.groqKey.trim(),
-                        model = "openai/gpt-oss-120b",
-                        userPrompt = userPrompt
-                    )
-                        .onSuccess { preferredProvider = "Groq"; return@withContext Result.success("Groq" to it) }
-                        .onFailure { errors.add("Groq: ${it.message}") }
+                    val groqModels = listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+                    for (m in groqModels) {
+                        val res = callOpenAiCompatible(
+                            endpoint = "https://api.groq.com/openai/v1/chat/completions",
+                            apiKey = config.groqKey.trim(),
+                            model = m,
+                            userPrompt = userPrompt
+                        )
+                        if (res.isSuccess) {
+                            preferredProvider = "Groq"
+                            return@withContext Result.success("Groq" to res.getOrThrow())
+                        }
+                        errors.add("Groq($m): ${res.exceptionOrNull()?.message}")
+                    }
                 }
                 "Gemini" -> if (config.geminiKey.isNotBlank()) {
                     callGemini(config.geminiKey.trim(), userPrompt)

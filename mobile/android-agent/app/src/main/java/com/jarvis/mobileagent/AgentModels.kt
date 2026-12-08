@@ -45,7 +45,9 @@ data class ScreenSnapshot(
     val installedApps: List<String> = emptyList()
 ) {
     fun toPromptText(): String {
-        val appsLine = if (installedApps.isNotEmpty()) {
+        val showApps = installedApps.isNotEmpty() &&
+            (packageName == "com.jarvis.mobileagent" || packageName.contains("launcher"))
+        val appsLine = if (showApps) {
             "Installed Apps: ${installedApps.joinToString(", ")}\n"
         } else ""
         val header = "${appsLine}Package: $packageName | Elements: ${elements.size}"
