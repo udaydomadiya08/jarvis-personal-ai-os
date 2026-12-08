@@ -127,11 +127,41 @@ function fetchTtsChunk(chunkText) {
   });
 }
 
+function sanitizeForSpeech(rawText) {
+  const s = String(rawText || "").trim();
+  if (!s) return "";
+  const lower = s.toLowerCase();
+  if (
+    lower.includes("http 429") ||
+    lower.includes("rate limit") ||
+    lower.includes("quota") ||
+    lower.includes("too many requests")
+  ) {
+    return "Sorry, I hit a rate limit. Please try again in a moment.";
+  }
+  if (
+    /^\s*\{[\s\S]*\}\s*$/.test(s) ||
+    lower.startsWith("ai error:") ||
+    lower.startsWith("error:") ||
+    (lower.includes("error") && s.includes("{") && s.includes("}"))
+  ) {
+    return "Sorry, I ran into an error completing that request.";
+  }
+  return s
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/\{[\s\S]{20,}\}/g, "")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/[*_`#]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 async function speakText(text) {
-  if (!ttsEnabled || !text) return;
+  const cleanText = sanitizeForSpeech(text);
+  if (!ttsEnabled || !cleanText) return;
   interruptSpeaking();
   const gen = speakGeneration;
-  const chunks = splitSentences(text);
+  const chunks = splitSentences(cleanText);
   if (chunks.length === 0) return;
 
   isSpeaking = true;
@@ -166,7 +196,7 @@ async function speakText(text) {
     if (gen === speakGeneration && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
       await new Promise((resolve) => {
-        const u = new SpeechSynthesisUtterance(text);
+        const u = new SpeechSynthesisUtterance(cleanText);
         u.onend = resolve;
         u.onerror = resolve;
         window.speechSynthesis.speak(u);
