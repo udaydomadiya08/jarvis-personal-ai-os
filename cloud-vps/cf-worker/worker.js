@@ -113,6 +113,40 @@ async function sendTelegram(chatId, text, env) {
   }).catch(() => {});
 }
 
+async function fetchCloudDeadlines(env) {
+  if (!env.GITHUB_TOKEN || !env.GITHUB_VAULT_REPO) return [];
+  try {
+    const resp = await fetch(
+      `https://api.github.com/repos/${env.GITHUB_VAULT_REPO}/contents/40-Logs/active-deadlines.json`,
+      {
+        headers: {
+          Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+          Accept: "application/vnd.github.raw+json",
+          "User-Agent": "jarvis-cf-worker",
+        },
+        signal: AbortSignal.timeout(6000),
+      }
+    );
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    const list = Array.isArray(data?.tasks) ? data.tasks : [];
+    return list.filter((t) => t.status === "open").slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
+async function buildCloudBriefingText(env) {
+  const openTasks = await fetchCloudDeadlines(env);
+  if (openTasks.length === 0) {
+    return "☁️ (Mac asleep) Jarvis Cloud Briefing:\nNo open WhatsApp/Gmail deadlines synced in your vault right now.";
+  }
+  const lines = openTasks.map(
+    (t) => `• [${t.senderOrGroup || t.chatType}] ${t.task} (due: ${t.deadline || "unspecified"})`
+  );
+  return `☁️ (Mac asleep) Jarvis Cloud Briefing — ${openTasks.length} open deadline(s):\n${lines.join("\n")}`;
+}
+
 async function processMessage(msg, env) {
   const chatId = String(msg?.chat?.id || "");
   const text = String(msg?.text || "").trim();
@@ -140,10 +174,19 @@ async function processMessage(msg, env) {
   }
 
   const normalized =
-    lower === "/lock" || lower === "lock" ? "Lock my Mac screen" : text.replace(/^\/(approve|reject)\b/i, "$1");
+    lower === "/lock" || lower === "lock"
+      ? "Lock my Mac screen"
+      : lower === "/breiefing"
+      ? "/briefing"
+      : text.replace(/^\/(approve|reject)\b/i, "$1");
   const macRes = await tryForwardToMac(normalized, env);
   if (macRes.macOnline && macRes.reply) {
     return sendTelegram(chatId, macRes.reply, env);
+  }
+
+  if (lower === "/tasks" || lower === "/briefing" || lower === "/breiefing") {
+    const cloudBrief = await buildCloudBriefingText(env);
+    return sendTelegram(chatId, cloudBrief, env);
   }
   const cloudReply = await askGeminiCloud(
     `You are Jarvis, Uday's 24/7 Cloud AI assistant (MacBook is currently asleep/offline). Answer concisely:\n\n${text}`,
@@ -203,5 +246,18 @@ export default {
       return Response.json({ ok: true });
     }
     return new Response("Not Found", { status: 404 });
+  },
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(
+      (async () => {
+        const macRes = await tryForwardToMac("/briefing", env);
+        if (macRes.macOnline && macRes.reply) {
+          await sendTelegram(env.TELEGRAM_CHAT_ID, macRes.reply, env);
+          return;
+        }
+        const cloudBrief = await buildCloudBriefingText(env);
+        await sendTelegram(env.TELEGRAM_CHAT_ID, cloudBrief, env);
+      })()
+    );
   },
 };

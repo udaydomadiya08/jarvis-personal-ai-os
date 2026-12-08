@@ -1,3 +1,7 @@
 name = "jarvis-cloud-bot"
 main = "worker.js"
 compatibility_date = "2025-12-01"
+
+[triggers]
+# 06:00 AM IST = 00:30 UTC | 09:00 PM IST = 15:30 UTC
+crons = ["30 0 * * *", "30 15 * * *"]

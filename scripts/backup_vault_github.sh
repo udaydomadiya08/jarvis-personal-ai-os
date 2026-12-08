@@ -44,6 +44,12 @@ fi
 
 "$GH_BIN" auth setup-git >/dev/null 2>&1 || true
 
+INTEL_SRC="$HOME/.jarvis/hub-data/tasks-intel.json"
+if [[ -f "$INTEL_SRC" ]]; then
+  mkdir -p "$VAULT_DIR/40-Logs"
+  cp "$INTEL_SRC" "$VAULT_DIR/40-Logs/active-deadlines.json"
+fi
+
 git add -A
 if ! git diff --cached --quiet; then
   git commit -m "chore(vault): auto-backup $(date '+%Y-%m-%d %H:%M')" >/dev/null
