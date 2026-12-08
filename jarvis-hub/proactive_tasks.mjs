@@ -454,7 +454,7 @@ export function clusterWhatsAppMessages(messages, maxGapMinutes = 25) {
 }
 
 export async function scanForTasksAndDeadlines({
-  includeGmail = true,
+  includeGmail = false,
   sqlitePath,
   messageRoot,
 } = {}) {

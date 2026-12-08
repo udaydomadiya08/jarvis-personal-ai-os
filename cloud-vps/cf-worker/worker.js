@@ -319,10 +319,16 @@ export default {
         return new Response("Forbidden", { status: 403 });
       }
       const email = await request.json().catch(() => null);
+      const ALLOWED_GMAILS = new Set(["22bcm062@nirmauni.ac.in", "udaydomadiya08@gmail.com"]);
+      const acct = String(email?.account || "").trim().toLowerCase();
+      if (acct && !ALLOWED_GMAILS.has(acct)) {
+        return Response.json({ ok: true, skipped: "unlisted_account" });
+      }
       if (email && (email.subject || email.snippet)) {
         ctx.waitUntil(
           (async () => {
-            const prompt = `Analyze this university/important email.\nFrom: ${email.sender || "Unknown"}\nSubject: ${email.subject || ""}\nBody: ${String(email.snippet || "").slice(0, 800)}\nDate: ${email.date || ""}\n\nIf this has an assignment, exam, deadline, form, or important action, reply in 2 crisp lines starting with "🎓 Email Alert:" including the deadline. If it is spam/newsletter/trivial, reply ONLY "SKIP".`;
+            const label = acct === "udaydomadiya08@gmail.com" ? "Personal Gmail" : "Nirma Email";
+            const prompt = `Analyze this ${label} (${acct || "22bcm062@nirmauni.ac.in"}).\nFrom: ${email.sender || "Unknown"}\nSubject: ${email.subject || ""}\nBody: ${String(email.snippet || "").slice(0, 800)}\nDate: ${email.date || ""}\n\nIf this has an assignment, exam, deadline, form, or important action, reply in 2 crisp lines starting with "🎓 Email Alert:" including the deadline. If it is spam/newsletter/trivial, reply ONLY "SKIP".`;
             let verdict = await askGeminiCloud(prompt, env);
             if (!verdict) {
               const combined = `${email.subject || ""} ${email.snippet || ""}`;

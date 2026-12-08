@@ -1,7 +1,9 @@
 /**
- * Paste into script.google.com under your university/secondary Gmail account.
+ * Paste into script.google.com under ONLY your two allowed accounts:
+ *   1) 22bcm062@nirmauni.ac.in
+ *   2) udaydomadiya08@gmail.com
  * Set a Time-driven trigger (every 15 minutes) for checkNirmaEmailsForJarvis().
- * Never expires with Chrome browser logouts!
+ * Runs 24/7 in Google Cloud — never opens Gmail tabs on your laptop!
  */
 const JARVIS_WORKER_URL = "https://YOUR-WORKER.workers.dev/nirma-email";
 const JARVIS_SECRET = "PASTE_YOUR_WEBHOOK_SECRET_HERE";
@@ -20,11 +22,13 @@ function checkNirmaEmailsForJarvis() {
     const id = msg.getId();
     if (seenSet.has(id)) continue;
 
+    const acctEmail = Session.getActiveUser().getEmail() || "unknown";
     UrlFetchApp.fetch(JARVIS_WORKER_URL, {
       method: "post",
       contentType: "application/json",
       headers: { "x-nirma-secret": JARVIS_SECRET },
       payload: JSON.stringify({
+        account: acctEmail,
         sender: msg.getFrom(),
         subject: msg.getSubject(),
         snippet: (msg.getPlainBody() || "").slice(0, 900),
