@@ -1,0 +1,267 @@
+package com.jarvis.mobileagent
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Bundle
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+
+class JarvisAccessibilityService : AccessibilityService() {
+
+    companion object {
+        @Volatile
+        var instance: JarvisAccessibilityService? = null
+            private set
+
+        val emergencyStopped = AtomicBoolean(false)
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Events are observed on demand via rootInActiveWindow during each agent loop step.
+    }
+
+    override fun onInterrupt() {
+        emergencyStopped.set(true)
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    fun dumpScreenSnapshot(): ScreenSnapshot {
+        val root = rootInActiveWindow ?: return ScreenSnapshot("unknown", emptyList(), false, false)
+        val pkg = root.packageName?.toString() ?: "unknown"
+        val isSensitivePkg = ApprovalGate.isSensitivePackage(pkg)
+        val collected = mutableListOf<UiElement>()
+        var hasPassword = false
+
+        fun traverse(node: AccessibilityNodeInfo?) {
+            if (node == null || collected.size >= 120) return
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val text = node.text?.toString()?.trim() ?: ""
+            val desc = node.contentDescription?.toString()?.trim() ?: ""
+            val viewId = node.viewIdResourceName?.substringAfterLast('/') ?: ""
+            val cls = node.className?.toString() ?: "View"
+            val isPwd = node.isPassword
+            if (isPwd) hasPassword = true
+
+            val visible = node.isVisibleToUser && rect.width() > 4 && rect.height() > 4
+            val meaningful = node.isClickable || node.isEditable || node.isScrollable ||
+                text.isNotEmpty() || desc.isNotEmpty()
+
+            if (visible && meaningful) {
+                collected.add(
+                    UiElement(
+                        index = collected.size,
+                        text = if (isPwd) "" else text,
+                        contentDesc = if (isPwd) "" else desc,
+                        viewId = viewId,
+                        className = cls,
+                        bounds = rect,
+                        clickable = node.isClickable,
+                        editable = node.isEditable,
+                        scrollable = node.isScrollable,
+                        isPassword = isPwd
+                    )
+                )
+            }
+            for (i in 0 until node.childCount) {
+                traverse(node.getChild(i))
+            }
+        }
+
+        traverse(root)
+        return ScreenSnapshot(
+            packageName = pkg,
+            elements = collected,
+            isSensitivePackage = isSensitivePkg,
+            hasPasswordField = hasPassword
+        )
+    }
+
+    suspend fun executeAction(action: AgentAction, snapshot: ScreenSnapshot): String {
+        if (emergencyStopped.get()) return "ABORTED: Emergency stop active"
+
+        return when (action.action.lowercase()) {
+            "tap" -> {
+                val (cx, cy) = resolvePoint(action, snapshot)
+                    ?: return "FAILED: No target coordinates or valid index"
+                if (performTap(cx.toFloat(), cy.toFloat(), 60L)) "Tapped ($cx, $cy)"
+                else "FAILED: Tap gesture rejected"
+            }
+            "double_tap" -> {
+                val (cx, cy) = resolvePoint(action, snapshot)
+                    ?: return "FAILED: No target coordinates or valid index"
+                val first = performTap(cx.toFloat(), cy.toFloat(), 50L)
+                val second = performTap(cx.toFloat(), cy.toFloat(), 50L)
+                if (first && second) "Double-tapped ($cx, $cy)" else "FAILED: Double tap failed"
+            }
+            "long_press" -> {
+                val (cx, cy) = resolvePoint(action, snapshot)
+                    ?: return "FAILED: No target coordinates or valid index"
+                if (performTap(cx.toFloat(), cy.toFloat(), 650L)) "Long-pressed ($cx, $cy)"
+                else "FAILED: Long press rejected"
+            }
+            "type" -> {
+                val inputText = action.text ?: return "FAILED: Missing text"
+                val targetIdx = action.index
+                val node = if (targetIdx != null) findNodeBySnapshotIndex(targetIdx, snapshot) else findFocusedOrFirstEditable(rootInActiveWindow)
+                if (node != null) {
+                    val args = Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, inputText)
+                    }
+                    node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                    if (ok) "Typed \"$inputText\"" else "FAILED: ACTION_SET_TEXT returned false"
+                } else {
+                    "FAILED: No editable field found"
+                }
+            }
+            "scroll" -> {
+                val dir = (action.direction ?: "down").lowercase()
+                val dm = resources.displayMetrics
+                val w = dm.widthPixels.toFloat()
+                val h = dm.heightPixels.toFloat()
+                val (x1, y1, x2, y2) = when (dir) {
+                    "up" -> listOf(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.78f)
+                    "left" -> listOf(w * 0.20f, h * 0.5f, w * 0.85f, h * 0.5f)
+                    "right" -> listOf(w * 0.85f, h * 0.5f, w * 0.20f, h * 0.5f)
+                    else -> listOf(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.28f)
+                }
+                if (performSwipe(x1, y1, x2, y2, 320L)) "Scrolled $dir" else "FAILED: Scroll rejected"
+            }
+            "swipe" -> {
+                val dm = resources.displayMetrics
+                val x1 = (action.x ?: (dm.widthPixels / 2)).toFloat()
+                val y1 = (action.y ?: (dm.heightPixels * 3 / 4)).toFloat()
+                val x2 = x1
+                val y2 = (dm.heightPixels / 4).toFloat()
+                if (performSwipe(x1, y1, x2, y2, 300L)) "Swiped" else "FAILED: Swipe rejected"
+            }
+            "back" -> if (performGlobalAction(GLOBAL_ACTION_BACK)) "Navigated BACK" else "FAILED: BACK"
+            "home" -> if (performGlobalAction(GLOBAL_ACTION_HOME)) "Navigated HOME" else "FAILED: HOME"
+            "recents" -> if (performGlobalAction(GLOBAL_ACTION_RECENTS)) "Opened RECENTS" else "FAILED: RECENTS"
+            "notifications" -> if (performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)) "Opened NOTIFICATIONS" else "FAILED: NOTIFICATIONS"
+            "open_app" -> launchAppByNameOrPackage(action.app ?: "")
+            else -> "NOOP: ${action.action}"
+        }
+    }
+
+    private fun resolvePoint(action: AgentAction, snapshot: ScreenSnapshot): Pair<Int, Int>? {
+        action.index?.let { idx ->
+            snapshot.elements.firstOrNull { it.index == idx }?.let {
+                return it.centerX() to it.centerY()
+            }
+        }
+        if (action.x != null && action.y != null) {
+            return action.x to action.y
+        }
+        return null
+    }
+
+    private fun findNodeBySnapshotIndex(index: Int, snapshot: ScreenSnapshot): AccessibilityNodeInfo? {
+        val target = snapshot.elements.firstOrNull { it.index == index } ?: return null
+        val root = rootInActiveWindow ?: return null
+        var match: AccessibilityNodeInfo? = null
+
+        fun search(node: AccessibilityNodeInfo?) {
+            if (node == null || match != null) return
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r == target.bounds && node.className?.toString() == target.className) {
+                match = node
+                return
+            }
+            for (i in 0 until node.childCount) search(node.getChild(i))
+        }
+        search(root)
+        return match
+    }
+
+    private fun findFocusedOrFirstEditable(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (root == null) return null
+        var fallback: AccessibilityNodeInfo? = null
+        fun walk(node: AccessibilityNodeInfo?) {
+            if (node == null) return
+            if (node.isEditable && node.isFocused) {
+                fallback = node
+                return
+            }
+            if (node.isEditable && fallback == null) fallback = node
+            for (i in 0 until node.childCount) walk(node.getChild(i))
+        }
+        walk(root)
+        return fallback
+    }
+
+    private fun launchAppByNameOrPackage(query: String): String {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return "FAILED: Empty app name"
+        val pm = packageManager
+
+        pm.getLaunchIntentForPackage(query.trim())?.let { intent ->
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            return "Opened package $query"
+        }
+
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
+        val matched = apps.firstOrNull {
+            val label = it.loadLabel(pm).toString().lowercase()
+            val pkg = it.activityInfo.packageName.lowercase()
+            label == q || label.contains(q) || pkg.contains(q)
+        } ?: return "FAILED: App '$query' not found"
+
+        val launch = pm.getLaunchIntentForPackage(matched.activityInfo.packageName)
+            ?: return "FAILED: Cannot launch ${matched.activityInfo.packageName}"
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(launch)
+        return "Opened ${matched.loadLabel(pm)}"
+    }
+
+    private suspend fun performTap(x: Float, y: Float, durationMs: Long): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGestureAsync(gesture)
+    }
+
+    private suspend fun performSwipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
+        val path = Path().apply {
+            moveTo(x1, y1)
+            lineTo(x2, y2)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGestureAsync(gesture)
+    }
+
+    private suspend fun dispatchGestureAsync(gesture: GestureDescription): Boolean =
+        suspendCancellableCoroutine { cont ->
+            val ok = dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(true)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(false)
+                }
+            }, null)
+            if (!ok && cont.isActive) cont.resume(false)
+        }
+}

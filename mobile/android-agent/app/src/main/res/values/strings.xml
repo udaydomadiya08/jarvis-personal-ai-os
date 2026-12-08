@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">JARVIS Mobile Agent</string>
+    <string name="accessibility_service_desc">Reads visible UI elements and executes user-authorized taps, swipes, typing, and navigation for JARVIS Mobile Agent.</string>
+</resources>

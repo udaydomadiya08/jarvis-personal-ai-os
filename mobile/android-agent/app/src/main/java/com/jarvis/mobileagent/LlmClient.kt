@@ -1,0 +1,192 @@
+package com.jarvis.mobileagent
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+
+object LlmClient {
+
+    private val SYSTEM_PROMPT = """
+You are JARVIS Mobile Agent operating an Android phone.
+You receive the user's goal, recent action history, and the current screen's indexed UI elements.
+Respond with ONLY a single valid JSON object (no markdown, no extra text):
+{
+  "thought": "short reasoning about what you see and what to do next",
+  "action": "tap | double_tap | long_press | type | scroll | back | home | recents | notifications | open_app | wait | done | fail",
+  "index": 0,
+  "text": "text to type when action is type",
+  "app": "app name or package when action is open_app",
+  "direction": "down | up | left | right",
+  "reason": "summary when action is done or fail"
+}
+Rules:
+1. Prefer element "index" for tap/type. Only omit optional fields that aren't needed.
+2. Never guess passwords. Never perform payments/deletes without letting the approval gate ask.
+3. If the goal is already achieved on screen, return action="done" with a concise reason.
+4. If stuck after retries or blocked by missing info/login, return action="fail" with reason.
+""".trimIndent()
+
+    suspend fun decideNextAction(
+        goal: String,
+        snapshot: ScreenSnapshot,
+        history: List<String>,
+        config: ProviderConfig
+    ): Result<Pair<String, AgentAction>> = withContext(Dispatchers.IO) {
+        val userPrompt = buildString {
+            appendLine("GOAL: $goal")
+            if (history.isNotEmpty()) {
+                appendLine("RECENT STEPS:")
+                history.takeLast(6).forEach { appendLine("- $it") }
+            }
+            appendLine("CURRENT SCREEN:")
+            appendLine(snapshot.toPromptText())
+        }
+
+        val errors = mutableListOf<String>()
+
+        if (config.geminiKey.isNotBlank()) {
+            callGemini(config.geminiKey.trim(), userPrompt)
+                .onSuccess { return@withContext Result.success("Gemini" to it) }
+                .onFailure { errors.add("Gemini: ${it.message}") }
+        }
+
+        if (config.groqKey.isNotBlank()) {
+            callOpenAiCompatible(
+                endpoint = "https://api.groq.com/openai/v1/chat/completions",
+                apiKey = config.groqKey.trim(),
+                model = "llama-3.3-70b-versatile",
+                userPrompt = userPrompt
+            )
+                .onSuccess { return@withContext Result.success("Groq" to it) }
+                .onFailure { errors.add("Groq: ${it.message}") }
+        }
+
+        if (config.openRouterKey.isNotBlank()) {
+            callOpenAiCompatible(
+                endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                apiKey = config.openRouterKey.trim(),
+                model = "openrouter/free",
+                userPrompt = userPrompt
+            )
+                .onSuccess { return@withContext Result.success("OpenRouter" to it) }
+                .onFailure { errors.add("OpenRouter: ${it.message}") }
+        }
+
+        if (config.localEndpoint.isNotBlank()) {
+            callLocalBridge(config.localEndpoint.trim(), goal, userPrompt)
+                .onSuccess { return@withContext Result.success("Local" to it) }
+                .onFailure { errors.add("Local: ${it.message}") }
+        }
+
+        if (errors.isEmpty()) {
+            Result.failure(IllegalStateException("No AI API keys configured. Tap AI Settings to add a free Gemini, Groq, or OpenRouter key."))
+        } else {
+            Result.failure(IllegalStateException(errors.joinToString(" | ")))
+        }
+    }
+
+    private fun callGemini(apiKey: String, userPrompt: String): Result<AgentAction> = runCatching {
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
+        val payload = JSONObject().apply {
+            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM_PROMPT))))
+            put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", 0.1)
+                put("responseMimeType", "application/json")
+            })
+        }
+        val raw = postJson(url, payload.toString(), emptyMap())
+        val json = JSONObject(raw)
+        val text = json.getJSONArray("candidates")
+            .getJSONObject(0)
+            .getJSONObject("content")
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+        parseAgentAction(text)
+    }
+
+    private fun callOpenAiCompatible(
+        endpoint: String,
+        apiKey: String,
+        model: String,
+        userPrompt: String
+    ): Result<AgentAction> = runCatching {
+        val payload = JSONObject().apply {
+            put("model", model)
+            put("temperature", 0.1)
+            put("messages", JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
+                put(JSONObject().put("role", "user").put("content", userPrompt))
+            })
+        }
+        val raw = postJson(endpoint, payload.toString(), mapOf("Authorization" to "Bearer $apiKey"))
+        val json = JSONObject(raw)
+        val text = json.getJSONArray("choices")
+            .getJSONObject(0)
+            .getJSONObject("message")
+            .getString("content")
+        parseAgentAction(text)
+    }
+
+    private fun callLocalBridge(endpoint: String, goal: String, userPrompt: String): Result<AgentAction> = runCatching {
+        val payload = JSONObject().apply {
+            put("goal", goal)
+            put("system", SYSTEM_PROMPT)
+            put("prompt", userPrompt)
+        }
+        val raw = postJson(endpoint, payload.toString(), emptyMap(), timeoutMs = 15000)
+        parseAgentAction(raw)
+    }
+
+    private fun postJson(
+        urlStr: String,
+        body: String,
+        headers: Map<String, String>,
+        timeoutMs: Int = 25000
+    ): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val response = BufferedReader(InputStreamReader(stream ?: conn.inputStream)).use { it.readText() }
+        if (code !in 200..299) {
+            throw IllegalStateException("HTTP $code: ${response.take(180)}")
+        }
+        return response
+    }
+
+    private fun parseAgentAction(rawText: String): AgentAction {
+        val cleaned = rawText.trim()
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        if (start < 0 || end <= start) {
+            throw IllegalArgumentException("Model did not return JSON: ${cleaned.take(120)}")
+        }
+        val obj = JSONObject(cleaned.substring(start, end + 1))
+        return AgentAction(
+            thought = obj.optString("thought", ""),
+            action = obj.optString("action", "wait"),
+            index = if (obj.has("index") && !obj.isNull("index")) obj.optInt("index") else null,
+            x = if (obj.has("x") && !obj.isNull("x")) obj.optInt("x") else null,
+            y = if (obj.has("y") && !obj.isNull("y")) obj.optInt("y") else null,
+            text = obj.optString("text", "").ifBlank { null },
+            app = obj.optString("app", "").ifBlank { null },
+            direction = obj.optString("direction", "").ifBlank { null },
+            reason = obj.optString("reason", "").ifBlank { null }
+        )
+    }
+}
