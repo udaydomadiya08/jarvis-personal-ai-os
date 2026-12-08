@@ -73,32 +73,77 @@ async function tryForwardToMac(promptText, env) {
 }
 
 async function askGeminiCloud(promptText, env) {
-  if (!env.GEMINI_API_KEY) return null;
-  const models = [
-    "gemini-3.5-flash-lite",
-    "gemini-flash-latest",
-    "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite",
-  ];
-  for (const model of models) {
+  if (env.GEMINI_API_KEY) {
+    const models = [
+      "gemini-3.5-flash-lite",
+      "gemini-flash-latest",
+      "gemini-3-flash-preview",
+      "gemini-3.1-flash-lite",
+    ];
+    for (const model of models) {
+      try {
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+            env.GEMINI_API_KEY
+          )}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: promptText }] }],
+            }),
+            signal: AbortSignal.timeout(12_000),
+          }
+        );
+        if (!resp.ok) continue;
+        const data = await resp.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        if (text) return text;
+      } catch {}
+    }
+  }
+  if (env.GROQ_API_KEY) {
     try {
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-          env.GEMINI_API_KEY
-        )}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: promptText }] }],
-          }),
-          signal: AbortSignal.timeout(12_000),
-        }
-      );
-      if (!resp.ok) continue;
-      const data = await resp.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-      if (text) return text;
+      const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${env.GROQ_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: "openai/gpt-oss-120b",
+          messages: [{ role: "user", content: promptText }],
+          max_tokens: 600,
+        }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (resp.ok) {
+        const d = await resp.json();
+        const t = d?.choices?.[0]?.message?.content?.trim();
+        if (t) return t;
+      }
+    } catch {}
+  }
+  if (env.OPENROUTER_API_KEY) {
+    try {
+      const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: "nvidia/nemotron-3.5-lightning:free",
+          messages: [{ role: "user", content: promptText }],
+          max_tokens: 600,
+        }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (resp.ok) {
+        const d = await resp.json();
+        const t = d?.choices?.[0]?.message?.content?.trim();
+        if (t) return t;
+      }
     } catch {}
   }
   return null;

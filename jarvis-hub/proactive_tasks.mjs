@@ -133,7 +133,7 @@ async function classifyWithAi(snippets) {
         kind: "openai",
         url: "https://api.groq.com/openai/v1/chat/completions",
         key: keys.groq,
-        model: "llama-3.3-70b-versatile",
+        model: "openai/gpt-oss-120b",
       });
     }
     if (keys.openrouter) {
@@ -141,7 +141,7 @@ async function classifyWithAi(snippets) {
         kind: "openai",
         url: "https://openrouter.ai/api/v1/chat/completions",
         key: keys.openrouter,
-        model: "meta-llama/llama-3.3-70b-instruct:free",
+        model: "nvidia/nemotron-3.5-lightning:free",
       });
     }
     if (keys.omniroute) {

@@ -287,32 +287,33 @@ async function callBestBrainModel(promptText, imageBase64) {
     failures.push("gemini failed/rate-limited");
   }
 
-  // 2. Direct Groq API (fast Llama 4 Scout Vision / Llama 3.3 70B)
+  // 2. Direct Groq API (verified live free-tier models)
   if (keys.groq) {
-    const groqModels = imageBase64
-      ? ["meta-llama/llama-4-scout-17b-16e-instruct", "llama-3.3-70b-versatile"]
-      : ["llama-3.3-70b-versatile"];
+    const groqModels = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
     for (const m of groqModels) {
-      const useImg = imageBase64 && m.includes("llama-4") ? imageBase64 : "";
       const hit = await callOpenAiCompat({
         url: "https://api.groq.com/openai/v1/chat/completions",
         apiKey: keys.groq,
         model: m,
         promptText,
-        imageBase64: useImg,
+        imageBase64: "",
       });
       if (hit.ok) return { ...hit, model: `groq/${m}` };
     }
     failures.push("groq failed");
   }
 
-  // 3. Direct OpenRouter (:free models)
+  // 3. Direct OpenRouter (:free models only)
   if (keys.openrouter) {
     const orModels = imageBase64
-      ? ["google/gemini-2.0-flash-exp:free", "meta-llama/llama-3.3-70b-instruct:free"]
-      : ["meta-llama/llama-3.3-70b-instruct:free", "google/gemini-2.0-flash-exp:free"];
+      ? ["nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3.5-lightning:free"]
+      : [
+          "nvidia/nemotron-3.5-lightning:free",
+          "nvidia/nemotron-3-ultra-550b-a55b:free",
+          "nvidia/nemotron-3.5-super-vl:free",
+        ];
     for (const m of orModels) {
-      const useImg = imageBase64 && m.includes("gemini") ? imageBase64 : "";
+      const useImg = imageBase64 && m.includes("-vl:") ? imageBase64 : "";
       const hit = await callOpenAiCompat({
         url: "https://openrouter.ai/api/v1/chat/completions",
         apiKey: keys.openrouter,
