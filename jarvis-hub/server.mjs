@@ -342,7 +342,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/api/tasks/intel/scan") {
       const body = await readJsonBody(req);
       const resScan = await scanForTasksAndDeadlines({
-        includeGmail: body.includeGmail !== false,
+        includeGmail: body.includeGmail === true,
       });
       if ((resScan.dueReminders || []).length > 0) {
         const st = loadState();

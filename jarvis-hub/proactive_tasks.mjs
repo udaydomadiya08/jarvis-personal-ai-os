@@ -491,7 +491,7 @@ export async function scanForTasksAndDeadlines({
 
   if (includeGmail && !sqlitePath) {
     try {
-      const gm = await gmailInboxAll({ unreadOnly: false, limit: 6 });
+      const gm = await gmailInboxAll({ unreadOnly: false, limit: 6, openMissingTabs: false });
       if (gm.ok && Array.isArray(gm.emails)) {
         for (const e of gm.emails) {
           snippets.push({

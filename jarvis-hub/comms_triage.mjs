@@ -90,6 +90,7 @@ export async function gmailInbox({
   unreadOnly = false,
   limit = 12,
   accountIndex = 0,
+  openIfMissing = true,
 } = {}) {
   const acct = Math.max(0, Math.min(5, Number(accountIndex) || 0));
   const maxRows = Math.min(Math.max(Number(limit) || 12, 1), 30);
@@ -121,7 +122,7 @@ export async function gmailInbox({
 
   return runChromeTabJs({
     matchUrlSubstr: `mail.google.com/mail/u/${acct}`,
-    fallbackOpenUrl: targetUrl,
+    fallbackOpenUrl: openIfMissing ? targetUrl : "",
     jsBody,
     waitSec: 4.5,
   });
@@ -197,7 +198,7 @@ async function readAllOpenGmailTabs({ maxRows = 10, q = "" } = {}) {
   }
 }
 
-export async function gmailInboxAll({ query = "", unreadOnly = false, limit = 8 } = {}) {
+export async function gmailInboxAll({ query = "", unreadOnly = false, limit = 8, openMissingTabs = false } = {}) {
   const maxRows = Math.min(Math.max(Number(limit) || 8, 1), 30);
   const combined = [];
   const accounts = [];
@@ -215,15 +216,17 @@ export async function gmailInboxAll({ query = "", unreadOnly = false, limit = 8 
     combined.push(...(tab.emails || []));
   }
 
-  // 2. Also check u/0..u/4 in front window if not yet covered, filtering to allowed accounts if set
-  for (const idx of [0, 1, 2, 3, 4]) {
-    if (allowed && seenAccts.size >= allowed.size) break;
-    const res = await gmailInbox({ query, unreadOnly, limit: maxRows, accountIndex: idx });
-    const email = String(res?.accountEmail || "").toLowerCase();
-    if (res?.ok && (!allowed || allowed.has(email)) && !seenAccts.has(email)) {
-      seenAccts.add(email);
-      accounts.push(email);
-      combined.push(...(res.emails || []));
+  // 2. Only check u/0..u/4 if explicitly requested with openMissingTabs=true (prevents background tab spam)
+  if (openMissingTabs) {
+    for (const idx of [0, 1, 2, 3, 4]) {
+      if (allowed && seenAccts.size >= allowed.size) break;
+      const res = await gmailInbox({ query, unreadOnly, limit: maxRows, accountIndex: idx, openIfMissing: true });
+      const email = String(res?.accountEmail || "").toLowerCase();
+      if (res?.ok && (!allowed || allowed.has(email)) && !seenAccts.has(email)) {
+        seenAccts.add(email);
+        accounts.push(email);
+        combined.push(...(res.emails || []));
+      }
     }
   }
   return {
