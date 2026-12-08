@@ -206,7 +206,7 @@ def main() -> int:
         while True:
             dur = 5 if state.active else 3
             audio = record_clip(clip_path, dur)
-            if len(audio) < 3500:
+            if len(audio) < 1200:
                 continue
 
             try:

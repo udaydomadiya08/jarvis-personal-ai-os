@@ -768,7 +768,7 @@ function syncJarvisButtons() {
         }
         const rms = Math.sqrt(sum / samples.length);
         const now = Date.now();
-        if (rms > 0.032) {
+        if (rms > 0.011) {
           if (!heardSpeech) {
             heardSpeech = true;
             const youEl = document.getElementById("liveYouText");

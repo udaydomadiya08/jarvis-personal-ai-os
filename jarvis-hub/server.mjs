@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-import { getAiKeysStatus, saveAiKeys } from "./ai_keys.mjs";
+import { getAiKeysStatus, loadAiKeys, saveAiKeys } from "./ai_keys.mjs";
 import { delegateToExternalAgent, getAgentBridgeStatus } from "./agent_bridge.mjs";
 import { startAutopilotScheduler } from "./autopilot_scheduler.mjs";
 import { startTelegramBotPoller } from "./telegram_bot.mjs";
@@ -469,6 +469,30 @@ const server = http.createServer(async (req, res) => {
       const audioBuf = Buffer.concat(chunks);
       if (audioBuf.length === 0) {
         return sendJson(res, 400, { error: "Empty audio body" });
+      }
+      const ctype = String(req.headers["content-type"] || "audio/webm").split(";")[0].trim();
+      const extMap = { "audio/mp4": "m4a", "audio/m4a": "m4a", "audio/ogg": "ogg", "audio/wav": "wav", "audio/mpeg": "mp3" };
+      const ext = extMap[ctype] || "webm";
+      const groqKey = loadAiKeys().groq;
+      if (groqKey && !process.env.JARVIS_STT_URL) {
+        try {
+          const fd = new FormData();
+          fd.append("file", new Blob([audioBuf], { type: ctype }), `clip.${ext}`);
+          fd.append("model", "whisper-large-v3-turbo");
+          fd.append("language", "en");
+          fd.append("temperature", "0");
+          fd.append("prompt", "Hey Jarvis, Bye Jarvis, Uday, WhatsApp, Gmail, Nirma, lock, shutdown, approve, reject");
+          const gResp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${groqKey}` },
+            body: fd,
+            signal: AbortSignal.timeout(12000),
+          });
+          if (gResp.ok) {
+            const gData = await gResp.json();
+            return sendJson(res, 200, { ok: true, text: String(gData?.text || "").trim(), model: "groq/whisper-large-v3-turbo" });
+          }
+        } catch {}
       }
       const sttUrl = process.env.JARVIS_STT_URL || "http://127.0.0.1:8788/stt";
       const sttResp = await fetch(sttUrl, {
