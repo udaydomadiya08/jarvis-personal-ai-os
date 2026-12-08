@@ -104,13 +104,17 @@ async function classifyWithAi(snippets) {
     "Extract ONLY real actionable tasks, assignments, submissions, exams, or requests Uday needs to do.",
     "Ignore casual chat, jokes, greetings, spam, and promotional emails.",
     "Return ONLY valid JSON: {\"items\":[{\"sourceIndex\":0,\"task\":\"short clear task\",\"deadline\":\"e.g. Friday 5 PM or unspecified\",\"dueAt\":\"ISO-8601 timestamp or null\",\"isPast\":false,\"urgency\":\"high|medium|low\",\"category\":\"assignment|task|meeting|reply\"}]}",
-    "CRITICAL: Always resolve relative dates like 'today', 'tonight', 'tomorrow' relative to each snippet's [sent: ...] timestamp, NOT Current local date/time. If the deadline is already before Current local date/time, set isPast: true.",
+    "CRITICAL RULES:",
+    "1. Always resolve relative dates ('today', 'tonight', 'tomorrow') relative to each snippet's [sent: ...] timestamp, NOT Current local date/time. If already past Current local date/time, set isPast: true.",
+    "2. NEVER mix times, subjects, or details from one message into another. Each timestamped line may be a separate topic.",
+    "3. PRESERVE CONDITIONS & AUDIENCE: If a message says 'for those who missed', 'absent students', 'Batch A', or 'optional', include that exact condition in the task (e.g. 'If you missed DVS test: scheduled at 12:30 PM').",
+    "4. Keep exact time ranges (e.g. '3:50 PM - 6:00 PM').",
     `Current local date/time: ${new Date().toISOString()}`,
     "",
     "Snippets:",
     ...snippets.map(
       (s, idx) =>
-        `[${idx}] (${s.chatType} | ${s.senderOrGroup}${s.sentAt ? ` | sent: ${s.sentAt}` : ""}) ${String(s.text || "").slice(0, 220)}`
+        `[${idx}] (${s.chatType} | ${s.senderOrGroup}${s.sentAt ? ` | sent: ${s.sentAt}` : ""})\n${String(s.text || "").slice(0, 800)}`
     ),
   ].join("\n");
 
@@ -416,6 +420,33 @@ export function formatGentleReminder(openTasks, dueReminders = []) {
   return `Sir, did you complete "${top.task}" from ${sourceLabel}${duePart}?${extra} Say "mark done" or tell me if you want help with it.`;
 }
 
+export function clusterWhatsAppMessages(messages, maxGapMinutes = 25) {
+  const clusters = [];
+  let current = null;
+  for (const m of messages || []) {
+    const body = m.text || (m.attachmentTitle ? `[Attachment: ${m.attachmentTitle}]` : "");
+    if (!body) continue;
+    const tsMs = m.sentAt ? Date.parse(String(m.sentAt).replace(" ", "T")) : NaN;
+    const prevMs = current?.lastMs;
+    const gapMins =
+      Number.isFinite(tsMs) && Number.isFinite(prevMs) ? Math.abs(tsMs - prevMs) / 60_000 : Infinity;
+
+    if (!current || gapMins > maxGapMinutes) {
+      current = {
+        sentAt: m.sentAt || "",
+        lastMs: tsMs,
+        lines: [`[${m.sentAt || ""}] ${body}`],
+      };
+      clusters.push(current);
+    } else {
+      current.sentAt = m.sentAt || current.sentAt;
+      current.lastMs = Number.isFinite(tsMs) ? tsMs : current.lastMs;
+      current.lines.push(`[${m.sentAt || ""}] ${body}`);
+    }
+  }
+  return clusters;
+}
+
 export async function scanForTasksAndDeadlines({
   includeGmail = true,
   sqlitePath,
@@ -437,18 +468,13 @@ export async function scanForTasksAndDeadlines({
         const incomingMsgs = (detail.messages || []).filter(
           (m) => !m.fromMe && (m.text || m.attachmentTitle)
         );
-        const incomingTexts = incomingMsgs.map(
-          (m) => `[${m.sentAt || ""}] ${m.text || `[Attachment: ${m.attachmentTitle}]`}`
-        );
-        const latestSentAt = incomingMsgs.length
-          ? incomingMsgs[incomingMsgs.length - 1].sentAt || ""
-          : "";
-        if (incomingTexts.length > 0) {
+        const clusters = clusterWhatsAppMessages(incomingMsgs, 25);
+        for (const cl of clusters) {
           snippets.push({
             chatType,
             senderOrGroup: chat.name,
-            sentAt: latestSentAt,
-            text: incomingTexts.join(" | "),
+            sentAt: cl.sentAt,
+            text: cl.lines.join("\n"),
           });
         }
       }

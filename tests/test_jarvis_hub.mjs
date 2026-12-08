@@ -486,10 +486,19 @@ try {
   // 19. Proactive Task & Deadline Radar: Personal vs Group + Lead-time 48h/24h/12h/6h reminders
   const {
     classifyWhatsAppChatType,
+    clusterWhatsAppMessages,
     heuristicExtractTasks,
     evaluateLeadTimeReminders,
     scanForTasksAndDeadlines,
   } = await import("../jarvis-hub/proactive_tasks.mjs");
+
+  const clusters = clusterWhatsAppMessages([
+    { sentAt: "2026-12-08 10:00:00", text: "DVS class test at 12:30 for who missed" },
+    { sentAt: "2026-12-08 10:05:00", text: "Bring ID card for DVS test" },
+    { sentAt: "2026-12-08 14:30:00", text: "Video meeting from 3:50 to 6:00" },
+  ]);
+  assert.equal(clusters.length, 2, "Messages hours apart must stay separate clusters");
+  assert.ok(clusters[0].lines.length === 2 && clusters[1].lines.length === 1);
 
   assert.equal(classifyWhatsAppChatType("919999999999@s.whatsapp.net"), "whatsapp_personal");
   assert.equal(classifyWhatsAppChatType("120363000000@g.us"), "whatsapp_group");

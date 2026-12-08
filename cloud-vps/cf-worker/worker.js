@@ -246,10 +246,8 @@ export default {
       return Response.json({ ok: true });
     }
     if (request.method === "POST" && url.pathname === "/wa-notify") {
-      if (
-        env.TELEGRAM_WEBHOOK_SECRET &&
-        request.headers.get("x-wa-secret") !== env.TELEGRAM_WEBHOOK_SECRET
-      ) {
+      const expectedWaSecret = env.JARVIS_WA_SECRET || env.TELEGRAM_WEBHOOK_SECRET;
+      if (expectedWaSecret && request.headers.get("x-wa-secret") !== expectedWaSecret) {
         return new Response("Forbidden", { status: 403 });
       }
       const wa = await request.json().catch(() => null);
@@ -257,7 +255,7 @@ export default {
         ctx.waitUntil(
           (async () => {
             const kind = wa.isGroup ? "WhatsApp Group" : "WhatsApp Personal";
-            const prompt = `Analyze this incoming ${kind} message.\nFrom/Chat: ${wa.sender || "Unknown"}\nMessage: ${String(wa.text || "").slice(0, 600)}\n\nIf this contains a real assignment, deadline, exam, form, or actionable task for Uday, reply in 2 crisp lines starting with "💬 ${kind} Alert:" including any deadline. If it is casual chat/greeting/noise, reply ONLY "SKIP".`;
+            const prompt = `Analyze this incoming ${kind} message.\nFrom/Chat: ${wa.sender || "Unknown"}\nMessage:\n${String(wa.text || "").slice(0, 800)}\n\nRules:\n1. Never mix times or topics between separate lines.\n2. Preserve conditions carefully (e.g. if it says "for students who missed", write "If you haven't given it: ...").\n3. Keep exact time ranges (e.g. 3:50 PM - 6:00 PM).\n4. If it contains a real assignment, test, meeting, deadline, or actionable task for Uday, reply in 2 crisp lines starting with "💬 ${kind} Alert:". Otherwise reply ONLY "SKIP".`;
             let verdict = await askGeminiCloud(prompt, env);
             if (!verdict) {
               if (/\b(assignment|deadline|exam|viva|submission|due|quiz|lab|urgent|important|tomorrow|submit|complete|project|ppt|send\s+me)\b/i.test(wa.text)) {
