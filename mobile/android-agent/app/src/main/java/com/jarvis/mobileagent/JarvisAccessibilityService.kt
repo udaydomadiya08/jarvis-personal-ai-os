@@ -2,6 +2,9 @@ package com.jarvis.mobileagent
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Path
@@ -173,6 +176,9 @@ class JarvisAccessibilityService : AccessibilityService() {
             "notifications" -> if (performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)) "Opened NOTIFICATIONS" else "FAILED: NOTIFICATIONS"
             "open_app" -> launchAppByNameOrPackage(action.app ?: "")
             "open_url" -> openUrl(action.text ?: "")
+            "copy_text" -> copyTextToClipboard(action.text, snapshot)
+            "paste" -> pasteFromClipboard(action.index, snapshot)
+            "share_text" -> shareText(action.text, action.app)
             else -> "NOOP: ${action.action}"
         }
     }
@@ -268,6 +274,77 @@ class JarvisAccessibilityService : AccessibilityService() {
             startActivity(intent)
             "Opened URL $normalized"
         }.getOrElse { "FAILED: Could not open URL $normalized (${it.message})" }
+    }
+
+    private fun copyTextToClipboard(explicitText: String?, snapshot: ScreenSnapshot): String {
+        val textToCopy = explicitText?.trim().takeIf { !it.isNullOrEmpty() }
+            ?: snapshot.elements
+                .filter { !it.editable && !it.isPassword && it.text.length > 20 }
+                .maxByOrNull { it.text.length }
+                ?.text
+            ?: return "FAILED: No text provided or found on screen to copy"
+
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("FRIDAY Output", textToCopy))
+        return "Copied ${textToCopy.length} chars to clipboard"
+    }
+
+    private fun pasteFromClipboard(targetIdx: Int?, snapshot: ScreenSnapshot): String {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (clipText.isBlank()) return "FAILED: Clipboard is empty"
+
+        val node = if (targetIdx != null) {
+            findNodeBySnapshotIndex(targetIdx, snapshot)
+        } else {
+            findFocusedOrFirstEditable(rootInActiveWindow)
+        } ?: return "FAILED: No editable field found to paste into"
+
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+            return "Pasted ${clipText.length} chars from clipboard"
+        }
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, clipText)
+        }
+        return if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            "Pasted (${clipText.length} chars) via SET_TEXT"
+        } else {
+            "FAILED: Could not paste into field"
+        }
+    }
+
+    private fun shareText(explicitText: String?, targetApp: String?): String {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val textToShare = explicitText?.trim().takeIf { !it.isNullOrEmpty() }
+            ?: cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (textToShare.isBlank()) return "FAILED: No text or clipboard content to share"
+
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, textToShare)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (!targetApp.isNullOrBlank()) {
+            val q = targetApp.trim().lowercase()
+            val pm = packageManager
+            val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+            val pkg = pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
+                .firstOrNull {
+                    it.loadLabel(pm).toString().trim().lowercase() == q ||
+                        it.activityInfo.packageName.lowercase() == q
+                }?.activityInfo?.packageName
+            if (pkg != null) intent.setPackage(pkg)
+        }
+        return runCatching {
+            val chooser = if (intent.`package` == null) {
+                Intent.createChooser(intent, "Share via FRIDAY").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else intent
+            startActivity(chooser)
+            "Opened share for ${textToShare.length} chars"
+        }.getOrElse { "FAILED: Share failed: ${it.message}" }
     }
 
     private suspend fun performTap(x: Float, y: Float, durationMs: Long): Boolean {

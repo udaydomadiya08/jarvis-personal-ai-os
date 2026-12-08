@@ -4,9 +4,10 @@ import kotlinx.coroutines.delay
 
 class AgentRunner(
     private val onLog: (String) -> Unit,
-    private val onRequestApproval: suspend (String) -> Boolean
+    private val onRequestApproval: suspend (String) -> Boolean,
+    private val onOutputCaptured: (String) -> Unit = {}
 ) {
-    suspend fun runTask(goal: String, config: ProviderConfig) {
+    suspend fun runTask(goal: String, config: ProviderConfig, sessionContext: String = "") {
         val service = JarvisAccessibilityService.instance
         if (service == null) {
             onLog("ERROR: Accessibility Service is not enabled.")
@@ -31,7 +32,7 @@ class AgentRunner(
                 return
             }
 
-            val decisionResult = LlmClient.decideNextAction(goal, snapshot, history, config)
+            val decisionResult = LlmClient.decideNextAction(goal, snapshot, history, config, sessionContext)
             if (decisionResult.isFailure) {
                 onLog("AI ERROR: ${decisionResult.exceptionOrNull()?.message}")
                 return
@@ -42,6 +43,10 @@ class AgentRunner(
 
             when (action.action.lowercase()) {
                 "done" -> {
+                    val out = action.output?.trim().orEmpty()
+                    if (out.isNotEmpty()) {
+                        onOutputCaptured(out)
+                    }
                     onLog("COMPLETED: ${action.reason ?: action.thought}")
                     return
                 }
@@ -50,8 +55,8 @@ class AgentRunner(
                     return
                 }
                 "wait" -> {
-                    history.add("Step $step: waited")
-                    delay(1200)
+                    history.add("Step $step: waited for UI/AI response")
+                    delay(2500)
                     continue
                 }
             }
@@ -68,6 +73,9 @@ class AgentRunner(
             }
 
             val execResult = service.executeAction(action, snapshot)
+            if (action.action.equals("copy_text", ignoreCase = true) && !action.text.isNullOrBlank()) {
+                onOutputCaptured(action.text)
+            }
             onLog("Step $step [EXECUTE] $execResult")
             history.add("Step $step: ${action.action} -> $execResult")
 

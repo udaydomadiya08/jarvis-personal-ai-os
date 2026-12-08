@@ -12,6 +12,12 @@ object ApprovalGate {
         "com.samsung.android.samsungpass"
     )
 
+    private val AI_ASSISTANT_PACKAGES = setOf(
+        "com.openai.chatgpt",
+        "com.anthropic.claude",
+        "com.google.android.apps.bard"
+    )
+
     private val SENSITIVE_KEYWORDS = listOf(
         "send", "pay", "transfer", "upi", "pin", "delete", "uninstall",
         "erase", "format", "remove", "confirm payment", "place order",
@@ -32,6 +38,9 @@ object ApprovalGate {
             return "Sensitive banking/payment app detected (${snapshot.packageName})."
         }
         val act = action.action.lowercase()
+        if (act == "share_text") {
+            return "Share text via ${action.app ?: "system share sheet"}."
+        }
         if (act !in setOf("tap", "double_tap", "long_press", "type")) {
             return null
         }
@@ -49,7 +58,9 @@ object ApprovalGate {
             append(action.text ?: "")
         }.lowercase()
 
+        val inAiApp = AI_ASSISTANT_PACKAGES.contains(snapshot.packageName.lowercase())
         val matched = SENSITIVE_KEYWORDS.firstOrNull { kw ->
+            if (inAiApp && (kw == "send" || kw == "submit")) return@firstOrNull false
             Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(combinedLabel)
         }
         return matched?.let { "Sensitive action detected (\"$it\") on \"${target?.text?.ifBlank { target.contentDesc } ?: action.action}\"." }

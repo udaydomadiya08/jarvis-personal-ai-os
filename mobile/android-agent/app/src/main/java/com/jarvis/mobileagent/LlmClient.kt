@@ -18,33 +18,44 @@ You receive the user's goal, recent action history, and the current screen's ind
 Respond with ONLY a single valid JSON object (no markdown, no extra text):
 {
   "thought": "short reasoning about what you see and what to do next",
-  "action": "tap | double_tap | long_press | type | scroll | back | home | recents | notifications | open_app | open_url | wait | done | fail",
+  "action": "tap | double_tap | long_press | type | copy_text | paste | share_text | scroll | back | home | recents | notifications | open_app | open_url | wait | done | fail",
   "index": 0,
-  "text": "text to type when action is type, OR full https:// URL when action is open_url",
-  "app": "app name or package when action is open_app",
+  "text": "text to type/copy/share, OR full https:// URL when action is open_url",
+  "app": "app name or package when action is open_app or share_text",
   "direction": "down | up | left | right",
-  "reason": "summary when action is done or fail"
+  "reason": "summary when action is done or fail",
+  "output": "optional full AI/document output text to speak/save for follow-up when action is done"
 }
 Rules:
 1. Check "Installed Apps" first! To open an installed app, use action="open_app" with its exact name from Installed Apps.
-2. If a requested service (e.g. YouTube) is NOT in Installed Apps, open it in the browser using action="open_url" (e.g. "https://www.youtube.com" or "https://www.youtube.com/results?search_query=...") — NEVER open an unrelated app like YT Studio.
-3. Prefer element "index" for tap/type. Only omit optional fields that aren't needed.
-4. Never guess passwords. Never perform payments/deletes without letting the approval gate ask.
-5. If the goal is already achieved on screen, return action="done" with a concise reason.
-6. Only return action="fail" if you have already tried open_app / open_url / scroll / back and are genuinely blocked.
+2. If a requested service (e.g. YouTube) is NOT in Installed Apps, open it in the browser using action="open_url" (e.g. "https://www.youtube.com") — NEVER open an unrelated app like YT Studio.
+3. Prefer element "index" for tap/type/paste. Only omit optional fields that aren't needed.
+4. Multi-app document workflow:
+   - To get a document from WhatsApp/Gmail: open the app, navigate to the chat/email, open/download or tap Share on the file to send it to an AI app (ChatGPT, Claude, Gemini) OR attach it from Downloads/Files inside the AI app.
+   - Inside an AI app (ChatGPT/Claude/Gemini): type the user's prompt, tap Send/Submit, then use action="wait" until the AI finishes generating its response.
+   - Once the AI response is visible: use copy_text (with the response text or leave text blank to copy the longest response) AND return action="done" with "output" containing the AI response so the user can review/validate it!
+   - When the user gives feedback or asks to deliver/send the finalized output to WhatsApp/Gmail: use SESSION CONTEXT / clipboard, open WhatsApp/Gmail (or share_text), navigate to the recipient (or "You" / user's own email), paste/type the finalized text, and tap Send (the approval gate will confirm with the user).
+5. Never guess passwords. Never perform payments/deletes without letting the approval gate ask.
+6. If the goal is already achieved on screen, return action="done" with a concise reason (and "output" if there is generated content to report).
+7. Only return action="fail" if you have already tried open_app / open_url / scroll / back and are genuinely blocked.
 """.trimIndent()
 
     suspend fun decideNextAction(
         goal: String,
         snapshot: ScreenSnapshot,
         history: List<String>,
-        config: ProviderConfig
+        config: ProviderConfig,
+        sessionContext: String = ""
     ): Result<Pair<String, AgentAction>> = withContext(Dispatchers.IO) {
         val userPrompt = buildString {
             appendLine("GOAL: $goal")
+            if (sessionContext.isNotBlank()) {
+                appendLine("SESSION CONTEXT (prior turns / captured output):")
+                appendLine(sessionContext)
+            }
             if (history.isNotEmpty()) {
                 appendLine("RECENT STEPS:")
-                history.takeLast(6).forEach { appendLine("- $it") }
+                history.takeLast(8).forEach { appendLine("- $it") }
             }
             appendLine("CURRENT SCREEN:")
             appendLine(snapshot.toPromptText())
@@ -188,7 +199,8 @@ Rules:
             text = obj.optString("text", "").ifBlank { null },
             app = obj.optString("app", "").ifBlank { null },
             direction = obj.optString("direction", "").ifBlank { null },
-            reason = obj.optString("reason", "").ifBlank { null }
+            reason = obj.optString("reason", "").ifBlank { null },
+            output = obj.optString("output", "").ifBlank { null }
         )
     }
 }

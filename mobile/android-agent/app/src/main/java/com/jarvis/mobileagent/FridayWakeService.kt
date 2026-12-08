@@ -20,11 +20,14 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 class FridayWakeService : Service() {
@@ -86,6 +89,9 @@ class FridayWakeService : Service() {
     private var ttsReady = false
     private var isExecutingCommand = false
     private var destroyed = false
+    private var pendingApprovalDeferred: CompletableDeferred<Boolean>? = null
+    private val sessionTurns = mutableListOf<String>()
+    private var lastCapturedOutput: String = ""
 
     private val wakeRegex = Regex("\\b(hey|hi|ok|okay|hello)\\s+friday\\b", RegexOption.IGNORE_CASE)
     private val sleepRegex = Regex("\\b(bye|goodbye|good\\s+bye|sleep|stop\\s+listening|standby)\\s*(friday)?\\b", RegexOption.IGNORE_CASE)
@@ -187,6 +193,11 @@ class FridayWakeService : Service() {
                 override fun onEvent(eventType: Int, params: Bundle?) {}
 
                 override fun onError(error: Int) {
+                    val deferred = pendingApprovalDeferred
+                    if (deferred != null && !deferred.isCompleted) {
+                        deferred.complete(false)
+                        return
+                    }
                     scheduleRestart(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200L else 400L)
                 }
 
@@ -196,6 +207,14 @@ class FridayWakeService : Service() {
                         ?.firstOrNull()
                         ?.trim()
                         .orEmpty()
+                    val deferred = pendingApprovalDeferred
+                    if (deferred != null && !deferred.isCompleted) {
+                        val lower = spoken.lowercase(Locale.US)
+                        val approved = Regex("\\b(yes|yeah|yep|ok|okay|confirm|approve|go ahead|send|do it)\\b")
+                            .containsMatchIn(lower)
+                        deferred.complete(approved)
+                        return
+                    }
                     if (spoken.isNotEmpty()) {
                         handleHeardSpeech(spoken)
                     }
@@ -228,6 +247,8 @@ class FridayWakeService : Service() {
 
         if (sleepRegex.containsMatchIn(lower) && (isAwake || lower.contains("friday"))) {
             isAwake = false
+            sessionTurns.clear()
+            lastCapturedOutput = ""
             wakeStatusText = "FRIDAY Wake: Sleeping (say \"Hey FRIDAY\")"
             refreshNotification()
             speak("Standing by.")
@@ -276,12 +297,36 @@ class FridayWakeService : Service() {
                         ?: "http://127.0.0.1:8789/plan"
                 )
                 var lastMsg = "Done."
+                var capturedOutput = ""
+                val sessionContext = buildString {
+                    if (sessionTurns.isNotEmpty()) {
+                        appendLine("Recent conversation turns:")
+                        sessionTurns.takeLast(6).forEach { appendLine("- $it") }
+                    }
+                    if (lastCapturedOutput.isNotBlank()) {
+                        appendLine("Last captured output (available on clipboard too):")
+                        appendLine(lastCapturedOutput.take(1500))
+                    }
+                }.trim()
+
                 val runner = AgentRunner(
                     onLog = { msg -> lastMsg = msg },
-                    onRequestApproval = { _ -> false }
+                    onRequestApproval = { reason -> requestVoiceApproval(reason) },
+                    onOutputCaptured = { out ->
+                        capturedOutput = out
+                        lastCapturedOutput = out
+                    }
                 )
-                runner.runTask(goal, config)
-                speak(lastMsg.take(120))
+                runner.runTask(goal, config, sessionContext)
+                val summary = if (capturedOutput.isNotBlank()) {
+                    sessionTurns.add("User: $goal -> Output: ${capturedOutput.take(220)}")
+                    capturedOutput
+                } else {
+                    sessionTurns.add("User: $goal -> $lastMsg")
+                    lastMsg
+                }
+                if (sessionTurns.size > 10) sessionTurns.removeAt(0)
+                speak(summary.take(350))
             } finally {
                 isExecutingCommand = false
                 wakeStatusText = if (isAwake) {
@@ -292,5 +337,22 @@ class FridayWakeService : Service() {
                 scheduleRestart(500L)
             }
         }
+    }
+
+    private suspend fun requestVoiceApproval(reason: String): Boolean {
+        val deferred = CompletableDeferred<Boolean>()
+        pendingApprovalDeferred = deferred
+        speak("Approval needed: $reason. Say yes to confirm, or no to cancel.")
+        delay(2800L)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+        }
+        runCatching { recognizer?.startListening(intent) }
+            .onFailure { if (!deferred.isCompleted) deferred.complete(false) }
+        val result = withTimeoutOrNull(12000L) { deferred.await() } ?: false
+        pendingApprovalDeferred = null
+        return result
     }
 }

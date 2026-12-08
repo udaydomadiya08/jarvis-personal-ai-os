@@ -24,6 +24,7 @@ data class UiElement(
             if (scrollable) add("scroll")
             if (isPassword) add("PASSWORD")
         }.joinToString(",")
+        val maxLen = if (!clickable && !editable && text.length > 80) 600 else 80
         val label = when {
             isPassword -> "[REDACTED_PASSWORD]"
             text.isNotBlank() && contentDesc.isNotBlank() -> "$text ($contentDesc)"
@@ -31,7 +32,7 @@ data class UiElement(
             contentDesc.isNotBlank() -> contentDesc
             viewId.isNotBlank() -> "#$viewId"
             else -> className.substringAfterLast('.')
-        }.replace("\n", " ").take(80)
+        }.replace("\n", " ").take(maxLen)
         return "[$index] <${className.substringAfterLast('.')}> \"$label\" {$flags} @(${centerX()},${centerY()})"
     }
 }
@@ -62,7 +63,8 @@ data class AgentAction(
     val text: String? = null,
     val app: String? = null,
     val direction: String? = null,
-    val reason: String? = null
+    val reason: String? = null,
+    val output: String? = null
 )
 
 data class ProviderConfig(
@@ -70,5 +72,5 @@ data class ProviderConfig(
     val groqKey: String = "",
     val openRouterKey: String = "",
     val localEndpoint: String = "http://127.0.0.1:8789/plan",
-    val maxSteps: Int = 15
+    val maxSteps: Int = 35
 )
