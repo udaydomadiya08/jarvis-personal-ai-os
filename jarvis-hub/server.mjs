@@ -187,6 +187,7 @@ function serveStatic(res, reqPath) {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "frame-ancestors 'self' https://udaydomadiya08.github.io",
   });
   fs.createReadStream(resolved).pipe(res);
 }
@@ -743,14 +744,22 @@ function attachScreenClient(sock) {
 }
 
 server.on("upgrade", (req, socket) => {
+  const clientIp = getClientIp(req);
+  if (isRateLimited(clientIp)) {
+    socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
+    socket.destroy();
+    return;
+  }
   const urlObj = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
   const isInput = urlObj.pathname === "/ws/input";
   const isScreen = urlObj.pathname === "/ws/screen";
   if ((!isInput && !isScreen) || !isAuthorized(req, urlObj)) {
+    if (isInput || isScreen) recordAuthFailure(clientIp);
     socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
     socket.destroy();
     return;
   }
+  authFailures.delete(clientIp);
   const key = req.headers["sec-websocket-key"];
   if (!key) {
     socket.destroy();
