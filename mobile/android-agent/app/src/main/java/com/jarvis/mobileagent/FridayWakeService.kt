@@ -164,7 +164,30 @@ class FridayWakeService : Service() {
     }
 
     private fun sanitizeSpeechSummary(lastMsg: String, capturedOutput: String): String {
-        if (capturedOutput.isNotBlank()) return capturedOutput.take(280)
+        var candidate = capturedOutput.trim()
+        if (candidate.isNotBlank()) {
+            // Unwrap JSON if an AI/app output happened to be JSON
+            if (candidate.startsWith("{") && candidate.endsWith("}")) {
+                candidate = runCatching {
+                    val obj = org.json.JSONObject(candidate)
+                    if (obj.has("error")) {
+                        "Sorry, I ran into an error completing that request."
+                    } else {
+                        listOf("reply", "answer", "summary", "output", "text", "message", "reason")
+                            .firstNotNullOfOrNull { k -> obj.optString(k).trim().takeIf { it.isNotEmpty() } }
+                            ?: "Done."
+                    }
+                }.getOrDefault("Done.")
+            }
+            val cleaned = candidate
+                .replace(Regex("```[\\s\\S]*?```"), " ")
+                .replace(Regex("\\{[\\s\\S]*?\\}"), " ")
+                .replace(Regex("https?://\\S+"), " ")
+                .replace(Regex("[*_`#{}\\[\\]]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return (cleaned.ifBlank { "Done." }).take(280)
+        }
         val lower = lastMsg.lowercase(Locale.US)
         return when {
             lower.contains("429") || lower.contains("rate limit") || lower.contains("quota") ->
@@ -173,8 +196,14 @@ class FridayWakeService : Service() {
                 "Sorry, I couldn't complete that step."
             lower.startsWith("reached max step") ->
                 "I stopped after reaching the step limit."
-            lastMsg.startsWith("COMPLETED:", ignoreCase = true) ->
-                lastMsg.substringAfter(":").trim().ifBlank { "Done." }.take(180)
+            lastMsg.startsWith("COMPLETED:", ignoreCase = true) -> {
+                val msg = lastMsg.substringAfter(":").trim()
+                    .replace(Regex("\\{[\\s\\S]*?\\}"), " ")
+                    .replace(Regex("[*_`#{}\\[\\]]+"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                (msg.ifBlank { "Done." }).take(180)
+            }
             else -> "Done."
         }
     }

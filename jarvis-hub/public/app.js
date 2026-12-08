@@ -128,7 +128,7 @@ function fetchTtsChunk(chunkText) {
 }
 
 function sanitizeForSpeech(rawText) {
-  const s = String(rawText || "").trim();
+  let s = String(rawText || "").trim();
   if (!s) return "";
   const lower = s.toLowerCase();
   if (
@@ -139,19 +139,46 @@ function sanitizeForSpeech(rawText) {
   ) {
     return "Sorry, I hit a rate limit. Please try again in a moment.";
   }
-  if (
-    /^\s*\{[\s\S]*\}\s*$/.test(s) ||
-    lower.startsWith("ai error:") ||
-    lower.startsWith("error:") ||
-    (lower.includes("error") && s.includes("{") && s.includes("}"))
-  ) {
+
+  // If the response is JSON or contains a JSON object, extract any natural-language field first
+  const jsonMatch = s.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0]);
+      if (parsed && typeof parsed === "object") {
+        if (parsed.error) {
+          return "Sorry, I ran into an error completing that request.";
+        }
+        const extracted =
+          parsed.reply ||
+          parsed.answer ||
+          parsed.summary ||
+          parsed.output ||
+          parsed.text ||
+          parsed.message ||
+          parsed.reason;
+        if (typeof extracted === "string" && extracted.trim()) {
+          s = extracted.trim();
+        } else if (/^\s*\{[\s\S]*\}\s*$/.test(s)) {
+          return "Done.";
+        }
+      }
+    } catch {
+      if (/^\s*\{[\s\S]*\}\s*$/.test(s)) {
+        return "Sorry, I ran into an error completing that request.";
+      }
+    }
+  }
+
+  if (lower.startsWith("ai error:") || lower.startsWith("error:")) {
     return "Sorry, I ran into an error completing that request.";
   }
+
   return s
     .replace(/```[\s\S]*?```/g, "")
-    .replace(/\{[\s\S]{20,}\}/g, "")
+    .replace(/\{[\s\S]*?\}/g, "")
     .replace(/https?:\/\/\S+/g, "")
-    .replace(/[*_`#]+/g, " ")
+    .replace(/[*_`#{}[\]]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
