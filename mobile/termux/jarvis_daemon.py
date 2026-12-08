@@ -242,6 +242,23 @@ def main() -> int:
                     except Exception:
                         pass
                 if not text:
+                    w_bin = Path.home() / "bin" / "whisper-cli"
+                    w_mod = Path.home() / "models" / "ggml-small.en-q5_1.bin"
+                    if w_bin.exists() and w_mod.exists():
+                        wav_tmp = Path(tempfile.gettempdir()) / "jarvis_termux_clip.wav"
+                        try:
+                            subprocess.run(
+                                ["ffmpeg", "-y", "-i", str(clip_path), "-ar", "16000", "-ac", "1", str(wav_tmp)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False,
+                            )
+                            if wav_tmp.exists():
+                                text = subprocess.check_output(
+                                    [str(w_bin), "-m", str(w_mod), "--no-timestamps", "-nt", "-f", str(wav_tmp)],
+                                    stderr=subprocess.DEVNULL, timeout=15,
+                                ).decode("utf-8", errors="ignore").strip()
+                        except Exception:
+                            pass
+                if not text:
                     time.sleep(1.0)
                     continue
 
@@ -274,7 +291,35 @@ def main() -> int:
                 if chat.get("shouldSpeak", True) and reply:
                     speak_on_phone(hub_url, token, reply)
             except Exception as exc:
-                print(f"[Chat error] {exc}", flush=True)
+                print(f"[Mac Hub offline, using phone AI] {exc}", flush=True)
+                reply = ""
+                if groq_key:
+                    try:
+                        g_raw, _ = post_json(
+                            "https://api.groq.com/openai/v1/chat/completions",
+                            groq_key,
+                            {
+                                "model": "openai/gpt-oss-120b",
+                                "messages": [{"role": "user", "content": f"You are Jarvis, Uday's AI assistant. Reply concisely in 2 sentences:\n{payload}"}],
+                                "max_tokens": 200,
+                            },
+                        )
+                        reply = str(json.loads(g_raw.decode("utf-8"))["choices"][0]["message"]["content"] or "").strip()
+                    except Exception:
+                        pass
+                l_bin = Path.home() / "bin" / "llama-cli"
+                l_mod = Path.home() / "models" / "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+                if not reply and l_bin.exists() and l_mod.exists():
+                    try:
+                        reply = subprocess.check_output(
+                            [str(l_bin), "-m", str(l_mod), "-n", "120", "--no-display-prompt", "-p", f"Answer concisely in 2 sentences: {payload}"],
+                            stderr=subprocess.DEVNULL, timeout=30,
+                        ).decode("utf-8", errors="ignore").strip()
+                    except Exception:
+                        pass
+                if reply:
+                    print(f"[JARVIS-PHONE] {reply}", flush=True)
+                    subprocess.run(["termux-tts-speak", reply], check=False)
     finally:
         subprocess.run(["termux-wake-unlock"], check=False)
 
