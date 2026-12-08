@@ -133,7 +133,11 @@ class FridayWakeService : Service() {
     private var lastCapturedOutput: String = ""
 
     private val wakeRegex = Regex(
-        "\\b(?:(?:hey|hi|ok|okay|yo|hello|a)[\\s,]+(friday)|(friday)\\s+(?:hey|wake\\s+up)|(?:hey|hi|ok|okay|yo|hello|a)?[\\s,]*(jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis))\\b",
+        "\\b(?:(?:hey|hi|ok|okay|yo|hello|a)[\\s,]+(friday|hriday|frieda)|(friday|hriday)\\s+(?:hey|wake\\s+up)|(?:hey|hi|ok|okay|yo|hello|a)?[\\s,]*(jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis))\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val shortWakeRegex = Regex(
+        "\\b(friday|hriday|frieda|jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis)\\b",
         RegexOption.IGNORE_CASE
     )
     private val sleepRegex = Regex(
@@ -634,7 +638,7 @@ class FridayWakeService : Service() {
                 engine.setPitch(0.76f)
                 engine.setSpeechRate(1.0f)
             } else {
-                engine.voice = engine.defaultVoice
+                engine.defaultVoice?.let { engine.voice = it }
                 engine.setPitch(1.06f)
                 engine.setSpeechRate(1.0f)
             }
@@ -829,13 +833,17 @@ class FridayWakeService : Service() {
     }
 
     private fun personaFromMatch(match: MatchResult): String {
-        val fridayHit = match.groupValues.getOrNull(1).orEmpty().isNotBlank() ||
-            match.groupValues.getOrNull(2).orEmpty().isNotBlank()
-        return if (fridayHit) "FRIDAY" else "JARVIS"
+        val text = match.value.lowercase(Locale.US)
+        return if (text.contains("friday") || text.contains("hriday") || text.contains("frieda")) {
+            "FRIDAY"
+        } else {
+            "JARVIS"
+        }
     }
 
     private fun handleHeardSpeech(spoken: String) {
         val lower = spoken.lowercase(Locale.US).trim()
+        Log.i("FridayWakeService", "STT heard (awake=$isAwake): $spoken")
 
         // Always check sleep phrases first so "Bye Jarvis" / "Bye Friday" can never wake while sleeping
         if (sleepRegex.containsMatchIn(lower)) {
@@ -853,7 +861,9 @@ class FridayWakeService : Service() {
             return
         }
 
+        val wordCount = lower.split(Regex("\\s+")).filter { it.isNotBlank() }.size
         val wakeMatch = wakeRegex.find(lower)
+            ?: if (wordCount <= 3) shortWakeRegex.find(lower) else null
         if (!isAwake) {
             // Standby: strictly ignore everything until explicit wake phrase ("Hey JARVIS" or "Hey FRIDAY")
             if (wakeMatch != null) {
