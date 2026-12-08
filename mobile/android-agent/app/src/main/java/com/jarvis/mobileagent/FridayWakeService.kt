@@ -133,11 +133,11 @@ class FridayWakeService : Service() {
     private var lastCapturedOutput: String = ""
 
     private val wakeRegex = Regex(
-        "\\b(?:(?:hey|hi|ok|okay|yo|hello|have|a)[\\s,]+(friday|hriday|frieda|riday|frija)|(friday|hriday)\\s+(?:hey|wake\\s+up)|(?:hey|hi|ok|okay|yo|hello|a)?[\\s,]*(jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis))\\b",
+        "\\b(?:(?:hey|hi|ok|okay|yo|hello|have|a)[\\s,]+(fr[ie]+d+a+y|hriday|frieda|riday|frija)|(fr[ie]+d+a+y|hriday)\\s+(?:hey|wake\\s+up)|(?:hey|hi|ok|okay|yo|hello|a)?[\\s,]*(jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis))\\b",
         RegexOption.IGNORE_CASE
     )
     private val shortWakeRegex = Regex(
-        "\\b(friday|hriday|frieda|riday|frija|jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis)\\b",
+        "\\b(fr[ie]+d+a+y|hriday|frieda|riday|frija|jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis)\\b",
         RegexOption.IGNORE_CASE
     )
     private val sleepRegex = Regex(
@@ -602,7 +602,7 @@ class FridayWakeService : Service() {
             activeMediaPlayer = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -860,7 +860,7 @@ class FridayWakeService : Service() {
 
     private fun personaFromMatch(match: MatchResult): String {
         val text = match.value.lowercase(Locale.US)
-        return if (text.contains("friday") || text.contains("hriday") ||
+        return if (Regex("fr[ie]+d+a+y").containsMatchIn(text) || text.contains("hriday") ||
             text.contains("frieda") || text.contains("riday") || text.contains("frija")
         ) {
             "FRIDAY"
