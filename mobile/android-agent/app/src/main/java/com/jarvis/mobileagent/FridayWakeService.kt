@@ -1,0 +1,294 @@
+package com.jarvis.mobileagent
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+class FridayWakeService : Service() {
+
+    companion object {
+        const val CHANNEL_ID = "friday_wake_channel"
+        const val NOTIFICATION_ID = 1003
+        const val PREFS_NAME = "jarvis_agent_prefs"
+
+        @Volatile
+        var isAwake: Boolean = false
+            private set
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var wakeStatusText: String = "FRIDAY Wake: Sleeping (say \"Hey FRIDAY\")"
+            private set
+
+        fun isEnabled(context: Context): Boolean {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean("wake_enabled", true)
+        }
+
+        fun setEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("wake_enabled", enabled)
+                .apply()
+            if (enabled) {
+                startIfPermitted(context)
+            } else {
+                context.stopService(Intent(context, FridayWakeService::class.java))
+            }
+        }
+
+        fun startIfPermitted(context: Context) {
+            if (!isEnabled(context)) return
+            val hasMic = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic) return
+            runCatching {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, FridayWakeService::class.java)
+                )
+            }
+        }
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var recognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var isExecutingCommand = false
+    private var destroyed = false
+
+    private val wakeRegex = Regex("\\b(hey|hi|ok|okay|hello)\\s+friday\\b", RegexOption.IGNORE_CASE)
+    private val sleepRegex = Regex("\\b(bye|goodbye|good\\s+bye|sleep|stop\\s+listening|standby)\\s*(friday)?\\b", RegexOption.IGNORE_CASE)
+
+    override fun onCreate() {
+        super.onCreate()
+        isRunning = true
+        startForeground(NOTIFICATION_ID, buildNotification())
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                tts?.language = Locale.US
+                ttsReady = true
+            }
+        }
+        mainHandler.post { initAndStartListening() }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!isEnabled(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        destroyed = true
+        isRunning = false
+        isAwake = false
+        mainHandler.post {
+            runCatching { recognizer?.destroy() }
+            recognizer = null
+        }
+        runCatching { tts?.shutdown() }
+        scope.cancel()
+        wakeStatusText = "FRIDAY Wake: Off"
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun speak(text: String) {
+        if (!ttsReady) return
+        runCatching {
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "friday_${System.currentTimeMillis()}")
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "FRIDAY Wake Word",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = "Listens for Hey FRIDAY / Bye FRIDAY"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(ch)
+        }
+        val pi = PendingIntent.getActivity(
+            this,
+            2,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("FRIDAY Voice Wake")
+            .setContentText(if (isAwake) "Awake — say 'Bye FRIDAY' to sleep" else "Sleeping — say 'Hey FRIDAY'")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentIntent(pi)
+            .build()
+    }
+
+    private fun refreshNotification() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun initAndStartListening() {
+        if (destroyed || !isEnabled(this)) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            wakeStatusText = "FRIDAY Wake: SpeechRecognizer unavailable"
+            return
+        }
+        runCatching { recognizer?.destroy() }
+        recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+
+                override fun onError(error: Int) {
+                    scheduleRestart(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200L else 400L)
+                }
+
+                override fun onResults(results: Bundle?) {
+                    val spoken = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (spoken.isNotEmpty()) {
+                        handleHeardSpeech(spoken)
+                    }
+                    scheduleRestart(350L)
+                }
+            })
+        }
+        startListeningOnce()
+    }
+
+    private fun startListeningOnce() {
+        if (destroyed || !isEnabled(this) || isExecutingCommand) return
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+        }
+        runCatching { recognizer?.startListening(intent) }
+            .onFailure { scheduleRestart(1000L) }
+    }
+
+    private fun scheduleRestart(delayMs: Long) {
+        if (destroyed || !isEnabled(this)) return
+        mainHandler.removeCallbacksAndMessages(null)
+        mainHandler.postDelayed({ startListeningOnce() }, delayMs)
+    }
+
+    private fun handleHeardSpeech(spoken: String) {
+        val lower = spoken.lowercase(Locale.US).trim()
+
+        if (sleepRegex.containsMatchIn(lower) && (isAwake || lower.contains("friday"))) {
+            isAwake = false
+            wakeStatusText = "FRIDAY Wake: Sleeping (say \"Hey FRIDAY\")"
+            refreshNotification()
+            speak("Standing by.")
+            return
+        }
+
+        if (!isAwake) {
+            val match = wakeRegex.find(lower)
+            if (match != null) {
+                isAwake = true
+                wakeStatusText = "FRIDAY Wake: AWAKE (say \"Bye FRIDAY\" to stop)"
+                refreshNotification()
+                val trailingGoal = spoken.substring(match.range.last + 1).trim(' ', ',', '.', '!')
+                if (trailingGoal.length >= 3) {
+                    executeVoiceGoal(trailingGoal)
+                } else {
+                    speak("Yes, listening.")
+                }
+            }
+            return
+        }
+
+        // Already awake: execute spoken command (unless it's just "hey friday" again)
+        val clean = wakeRegex.replace(spoken, "").trim(' ', ',', '.', '!')
+        if (clean.length >= 3) {
+            executeVoiceGoal(clean)
+        }
+    }
+
+    private fun executeVoiceGoal(goal: String) {
+        val service = JarvisAccessibilityService.instance
+        if (service == null) {
+            speak("Accessibility is off. Please enable FRIDAY.")
+            return
+        }
+        isExecutingCommand = true
+        wakeStatusText = "FRIDAY Running: $goal"
+        scope.launch {
+            try {
+                val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val llm = LlmClient(
+                    LlmConfig(
+                        geminiKey = prefs.getString("gemini_key", "") ?: "",
+                        groqKey = prefs.getString("groq_key", "") ?: "",
+                        openRouterKey = prefs.getString("openrouter_key", "") ?: "",
+                        localEndpoint = prefs.getString("local_endpoint", "http://127.0.0.1:8789/plan")
+                            ?: "http://127.0.0.1:8789/plan"
+                    )
+                )
+                val runner = AgentRunner(service, llm, onLog = {})
+                val result = runner.runGoal(goal) { _ -> false }
+                speak(if (result.isNotBlank()) result.take(120) else "Done.")
+            } finally {
+                isExecutingCommand = false
+                wakeStatusText = if (isAwake) {
+                    "FRIDAY Wake: AWAKE (say \"Bye FRIDAY\" to stop)"
+                } else {
+                    "FRIDAY Wake: Sleeping (say \"Hey FRIDAY\")"
+                }
+                scheduleRestart(500L)
+            }
+        }
+    }
+}

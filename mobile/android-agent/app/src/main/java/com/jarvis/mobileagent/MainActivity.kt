@@ -98,12 +98,14 @@ class MainActivity : AppCompatActivity() {
         AccessibilityKeepAlive.ensureAccessibilityEnabled(this)
         AccessibilityKeepAlive.startKeepAlive(this)
         AmbientAudioService.startIfPermitted(this)
+        FridayWakeService.startIfPermitted(this)
     }
 
     override fun onResume() {
         super.onResume()
         AccessibilityKeepAlive.ensureAccessibilityEnabled(this)
         AmbientAudioService.startIfPermitted(this)
+        FridayWakeService.startIfPermitted(this)
         refreshStatus()
     }
 

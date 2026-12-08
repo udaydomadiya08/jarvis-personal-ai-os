@@ -171,6 +171,7 @@ class BootReceiver : BroadcastReceiver() {
             AccessibilityKeepAlive.ensureAccessibilityEnabled(context)
             AccessibilityKeepAlive.startKeepAlive(context)
             AmbientAudioService.startIfPermitted(context)
+            FridayWakeService.startIfPermitted(context)
         }
     }
 }
