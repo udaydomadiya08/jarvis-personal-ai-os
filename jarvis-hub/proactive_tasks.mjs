@@ -152,6 +152,12 @@ async function classifyWithAi(snippets) {
         model: "jarvis-free",
       });
     }
+    endpoints.push({
+      kind: "openai",
+      url: "http://127.0.0.1:11434/v1/chat/completions",
+      key: "ollama",
+      model: process.env.JARVIS_OLLAMA_MODEL || "qwen2.5:1.5b",
+    });
   }
 
   for (const ep of endpoints) {
