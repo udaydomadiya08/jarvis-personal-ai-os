@@ -67,25 +67,25 @@ Rules:
         val errors = mutableListOf<String>()
         val order = buildList {
             preferredProvider?.let { add(it) }
-            listOf("Gemini", "Groq", "OpenRouter", "Local").forEach { if (it !in this) add(it) }
+            listOf("Groq", "Gemini", "OpenRouter", "Local").forEach { if (it !in this) add(it) }
         }
 
         for (provider in order) {
             when (provider) {
-                "Gemini" -> if (config.geminiKey.isNotBlank()) {
-                    callGemini(config.geminiKey.trim(), userPrompt)
-                        .onSuccess { preferredProvider = "Gemini"; return@withContext Result.success("Gemini" to it) }
-                        .onFailure { errors.add("Gemini: ${it.message}") }
-                }
                 "Groq" -> if (config.groqKey.isNotBlank()) {
                     callOpenAiCompatible(
                         endpoint = "https://api.groq.com/openai/v1/chat/completions",
                         apiKey = config.groqKey.trim(),
-                        model = "llama-3.3-70b-versatile",
+                        model = "openai/gpt-oss-120b",
                         userPrompt = userPrompt
                     )
                         .onSuccess { preferredProvider = "Groq"; return@withContext Result.success("Groq" to it) }
                         .onFailure { errors.add("Groq: ${it.message}") }
+                }
+                "Gemini" -> if (config.geminiKey.isNotBlank()) {
+                    callGemini(config.geminiKey.trim(), userPrompt)
+                        .onSuccess { preferredProvider = "Gemini"; return@withContext Result.success("Gemini" to it) }
+                        .onFailure { errors.add("Gemini: ${it.message}") }
                 }
                 "OpenRouter" -> if (config.openRouterKey.isNotBlank()) {
                     callOpenAiCompatible(
@@ -113,7 +113,7 @@ Rules:
     }
 
     private fun callGemini(apiKey: String, userPrompt: String): Result<AgentAction> = runCatching {
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key=$apiKey"
         val payload = JSONObject().apply {
             put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM_PROMPT))))
             put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))))
