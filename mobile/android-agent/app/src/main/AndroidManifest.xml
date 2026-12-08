@@ -16,7 +16,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="JARVIS Mobile Agent"
+        android:label="FRIDAY"
         android:supportsRtl="true"
         android:theme="@style/Theme.Material3.DayNight.NoActionBar"
         android:usesCleartextTraffic="true">
@@ -34,7 +34,7 @@
         <service
             android:name=".JarvisAccessibilityService"
             android:exported="true"
-            android:label="JARVIS Mobile Agent"
+            android:label="FRIDAY"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

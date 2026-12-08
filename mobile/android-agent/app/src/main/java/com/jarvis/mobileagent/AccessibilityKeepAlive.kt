@@ -114,7 +114,7 @@ object AccessibilityKeepAlive {
         )
 
         return NotificationCompat.Builder(context, CHANNEL_ID)
-            .setContentTitle("JARVIS Mobile Agent")
+            .setContentTitle("FRIDAY")
             .setContentText("Always-On Accessibility guard active")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setOngoing(true)

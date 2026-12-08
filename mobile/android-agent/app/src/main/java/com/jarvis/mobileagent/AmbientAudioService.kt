@@ -139,8 +139,8 @@ class AmbientAudioService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("JARVIS Ambient Memory")
-            .setContentText("Recording background chunks -> Obsidian RAG")
+            .setContentTitle("FRIDAY Ambient Memory")
+            .setContentText("Recording 3m background chunks -> Obsidian RAG")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .setSilent(true)

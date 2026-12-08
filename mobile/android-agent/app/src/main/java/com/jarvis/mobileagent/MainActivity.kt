@@ -64,7 +64,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnVoice).setOnClickListener {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Tell JARVIS what to do on your phone")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Tell FRIDAY what to do on your phone")
             }
             runCatching { voiceLauncher.launch(intent) }
                 .onFailure { appendLog("Voice recognizer unavailable on device.") }
