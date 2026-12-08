@@ -268,18 +268,20 @@ class FridayWakeService : Service() {
         scope.launch {
             try {
                 val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val llm = LlmClient(
-                    LlmConfig(
-                        geminiKey = prefs.getString("gemini_key", "") ?: "",
-                        groqKey = prefs.getString("groq_key", "") ?: "",
-                        openRouterKey = prefs.getString("openrouter_key", "") ?: "",
-                        localEndpoint = prefs.getString("local_endpoint", "http://127.0.0.1:8789/plan")
-                            ?: "http://127.0.0.1:8789/plan"
-                    )
+                val config = AgentConfig(
+                    geminiKey = prefs.getString("gemini_key", "") ?: "",
+                    groqKey = prefs.getString("groq_key", "") ?: "",
+                    openRouterKey = prefs.getString("openrouter_key", "") ?: "",
+                    localEndpoint = prefs.getString("local_endpoint", "http://127.0.0.1:8789/plan")
+                        ?: "http://127.0.0.1:8789/plan"
                 )
-                val runner = AgentRunner(service, llm, onLog = {})
-                val result = runner.runGoal(goal) { _ -> false }
-                speak(if (result.isNotBlank()) result.take(120) else "Done.")
+                var lastMsg = "Done."
+                val runner = AgentRunner(
+                    onLog = { msg -> lastMsg = msg },
+                    onRequestApproval = { _ -> false }
+                )
+                runner.runTask(goal, config)
+                speak(lastMsg.take(120))
             } finally {
                 isExecutingCommand = false
                 wakeStatusText = if (isAwake) {
