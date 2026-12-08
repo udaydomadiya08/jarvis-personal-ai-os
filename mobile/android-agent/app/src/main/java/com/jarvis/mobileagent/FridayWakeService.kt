@@ -49,11 +49,15 @@ class FridayWakeService : Service() {
             private set
 
         @Volatile
+        var activePersona: String = "FRIDAY"
+            private set
+
+        @Volatile
         var isRunning: Boolean = false
             private set
 
         @Volatile
-        var wakeStatusText: String = "FRIDAY Wake: Sleeping (say \"Hey FRIDAY\")"
+        var wakeStatusText: String = "Sleeping (say \"Hey JARVIS\" or \"Hey FRIDAY\")"
             private set
 
         fun isEnabled(context: Context): Boolean {
@@ -102,8 +106,14 @@ class FridayWakeService : Service() {
     private val sessionTurns = mutableListOf<String>()
     private var lastCapturedOutput: String = ""
 
-    private val wakeRegex = Regex("\\b(hey|hi|ok|okay|hello)\\s+friday\\b", RegexOption.IGNORE_CASE)
-    private val sleepRegex = Regex("\\b(bye|goodbye|good\\s+bye|sleep|stop\\s+listening|standby)\\s*(friday|jarvis)?\\b", RegexOption.IGNORE_CASE)
+    private val wakeRegex = Regex(
+        "\\b(?:hey|hi|ok|okay|yo|hello|a)[\\s,]*(friday|jarv[ieaou]s|jervis|darvis|jarbus|darby)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val sleepRegex = Regex(
+        "\\b(?:bye|by|buy|bi|goodbye|good\\s+bye|sleep|go\\s+to\\s+sleep|stop\\s+listening|standby)\\b[\\s,]*(friday|jarv[ieaou]s|jervis|darvis|jarbus|darby|jeremy)?\\b",
+        RegexOption.IGNORE_CASE
+    )
     private val uiActionRegex = Regex(
         "\\b(open|launch|whatsapp|gmail|mail|chatgpt|claude|gemini|youtube|chrome|spotify|instagram|snapchat|telegram|send|email|message|tap|click|scroll|swipe|screen|screenshot|play|pause|resume|call|dial|alarm|timer|camera|settings|flashlight|wifi|bluetooth|turn\\s+on|turn\\s+off|share|paste|copy)\\b",
         RegexOption.IGNORE_CASE
@@ -111,6 +121,8 @@ class FridayWakeService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var pendingGoalAfterUnlock: String? = null
+    @Volatile
+    private var lastRecognizerActivityAt: Long = System.currentTimeMillis()
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -174,6 +186,19 @@ class FridayWakeService : Service() {
             }
         }
         mainHandler.post { initAndStartListening() }
+        scope.launch {
+            while (!destroyed) {
+                delay(12_000L)
+                if (!destroyed && isEnabled(this@FridayWakeService) && !isExecutingCommand &&
+                    !isSpeakingTts && !isMusicPlaying() &&
+                    (System.currentTimeMillis() - lastRecognizerActivityAt > 25_000L)
+                ) {
+                    Log.i("FridayWakeService", "Watchdog recovering idle recognizer")
+                    lastRecognizerActivityAt = System.currentTimeMillis()
+                    mainHandler.post { initAndStartListening() }
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -282,8 +307,11 @@ class FridayWakeService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("FRIDAY Voice Wake")
-            .setContentText(if (isAwake) "Awake — say 'Bye FRIDAY' to sleep" else "Sleeping — say 'Hey FRIDAY'")
+            .setContentTitle("JARVIS & FRIDAY Voice Wake")
+            .setContentText(
+                if (isAwake) "$activePersona Awake — say 'Bye $activePersona' to sleep"
+                else "Sleeping — say 'Hey JARVIS' or 'Hey FRIDAY'"
+            )
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .setSilent(true)
@@ -306,15 +334,22 @@ class FridayWakeService : Service() {
         runCatching { recognizer?.destroy() }
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
+                override fun onReadyForSpeech(params: Bundle?) {
+                    lastRecognizerActivityAt = System.currentTimeMillis()
+                }
+                override fun onBeginningOfSpeech() {
+                    lastRecognizerActivityAt = System.currentTimeMillis()
+                }
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
+                override fun onEndOfSpeech() {
+                    lastRecognizerActivityAt = System.currentTimeMillis()
+                }
                 override fun onPartialResults(partialResults: Bundle?) {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
 
                 override fun onError(error: Int) {
+                    lastRecognizerActivityAt = System.currentTimeMillis()
                     val deferred = pendingApprovalDeferred
                     if (deferred != null && !deferred.isCompleted) {
                         deferred.complete(false)
@@ -333,6 +368,7 @@ class FridayWakeService : Service() {
                 }
 
                 override fun onResults(results: Bundle?) {
+                    lastRecognizerActivityAt = System.currentTimeMillis()
                     val spoken = results
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()
@@ -359,7 +395,7 @@ class FridayWakeService : Service() {
     private fun isMusicPlaying(): Boolean {
         return runCatching {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            am.isMusicActive
+            am.isMusicActive && am.getStreamVolume(AudioManager.STREAM_MUSIC) > 0
         }.getOrDefault(false)
     }
 
@@ -369,11 +405,12 @@ class FridayWakeService : Service() {
             scheduleRestart(600L)
             return
         }
-        // Never steal audio focus from active music/YouTube while sleeping in standby
+        // Never steal audio focus from audible music/YouTube while sleeping in standby
         if (!isAwake && isMusicPlaying()) {
             scheduleRestart(3000L)
             return
         }
+        lastRecognizerActivityAt = System.currentTimeMillis()
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
@@ -389,39 +426,64 @@ class FridayWakeService : Service() {
         mainHandler.postDelayed({ startListeningOnce() }, delayMs)
     }
 
+    private fun personaFromMatch(target: String): String {
+        return if (target.contains("friday", ignoreCase = true)) "FRIDAY" else "JARVIS"
+    }
+
     private fun handleHeardSpeech(spoken: String) {
         val lower = spoken.lowercase(Locale.US).trim()
 
-        if (sleepRegex.containsMatchIn(lower) && (isAwake || lower.contains("friday"))) {
+        // Sleep only when currently awake (or explicitly addressed by name while awake)
+        if (isAwake && sleepRegex.containsMatchIn(lower)) {
+            val sleptPersona = activePersona
             isAwake = false
             pendingGoalAfterUnlock = null
             sessionTurns.clear()
             lastCapturedOutput = ""
-            wakeStatusText = "FRIDAY Wake: Sleeping (say \"Hey FRIDAY\")"
+            wakeStatusText = "Sleeping (say \"Hey JARVIS\" or \"Hey FRIDAY\")"
             refreshNotification()
-            Log.i("FridayWakeService", "Sleep command heard: $spoken")
+            Log.i("FridayWakeService", "Sleep command heard ($sleptPersona): $spoken")
             speak("Standing by.")
             return
         }
 
+        val wakeMatch = wakeRegex.find(lower)
         if (!isAwake) {
-            val match = wakeRegex.find(lower)
-            if (match != null) {
+            // Standby: strictly ignore everything until explicit wake phrase ("Hey JARVIS" or "Hey FRIDAY")
+            if (wakeMatch != null) {
+                activePersona = personaFromMatch(wakeMatch.groupValues.getOrElse(1) { "FRIDAY" })
                 isAwake = true
-                wakeStatusText = "FRIDAY Wake: AWAKE (say \"Bye FRIDAY\" to stop)"
+                wakeStatusText = "$activePersona AWAKE (say \"Bye $activePersona\" to sleep)"
                 refreshNotification()
-                val trailingGoal = spoken.substring(match.range.last + 1).trim(' ', ',', '.', '!')
-                Log.i("FridayWakeService", "Wake heard: $spoken (goal='$trailingGoal')")
+                val trailingGoal = spoken.substring(wakeMatch.range.last + 1).trim(' ', ',', '.', '!')
+                Log.i("FridayWakeService", "Wake heard ($activePersona): $spoken (goal='$trailingGoal')")
                 if (trailingGoal.length >= 3) {
                     executeVoiceGoal(trailingGoal)
                 } else {
-                    speak("Yes, listening.")
+                    speak("Yes, $activePersona listening.")
                 }
             }
             return
         }
 
-        // Already awake: execute spoken command (unless it's just "hey friday" again)
+        // Already awake: allow seamless persona switch ("Hey JARVIS" / "Hey FRIDAY") or run command
+        if (wakeMatch != null) {
+            val nextPersona = personaFromMatch(wakeMatch.groupValues.getOrElse(1) { activePersona })
+            val switched = nextPersona != activePersona
+            activePersona = nextPersona
+            wakeStatusText = "$activePersona AWAKE (say \"Bye $activePersona\" to sleep)"
+            refreshNotification()
+            val trailingGoal = spoken.substring(wakeMatch.range.last + 1).trim(' ', ',', '.', '!')
+            if (trailingGoal.length >= 3) {
+                executeVoiceGoal(trailingGoal)
+            } else if (switched) {
+                speak("Yes, $activePersona listening.")
+            } else {
+                speak("Listening.")
+            }
+            return
+        }
+
         val clean = wakeRegex.replace(spoken, "").trim(' ', ',', '.', '!')
         if (clean.length >= 3) {
             executeVoiceGoal(clean)
@@ -472,7 +534,7 @@ class FridayWakeService : Service() {
 
                 // Pure voice Q&A answers directly over TTS even when screen is OFF or locked
                 if (!needsUi) {
-                    val replyRes = LlmClient.answerVoiceQuery(goal, config, sessionContext)
+                    val replyRes = LlmClient.answerVoiceQuery(goal, config, sessionContext, persona = activePersona)
                     val replyText = replyRes.getOrElse {
                         "Sorry, I couldn't reach the AI service right now."
                     }
@@ -520,9 +582,9 @@ class FridayWakeService : Service() {
             } finally {
                 isExecutingCommand = false
                 wakeStatusText = if (isAwake) {
-                    "FRIDAY Wake: AWAKE (say \"Bye FRIDAY\" to stop)"
+                    "$activePersona AWAKE (say \"Bye $activePersona\" to sleep)"
                 } else {
-                    "FRIDAY Wake: Sleeping (say \"Hey FRIDAY\")"
+                    "Sleeping (say \"Hey JARVIS\" or \"Hey FRIDAY\")"
                 }
                 scheduleRestart(if (isSpeakingTts) 1200L else 800L)
             }

@@ -81,6 +81,41 @@ const HUB_TOKEN = getOrCreateHubToken();
 
 const sseClients = new Set();
 
+const WHISPER_HALLUCINATIONS = new Set([
+  "thank you", "thanks", "thanks for watching", "thank you for watching",
+  "hgtv", "you", "bye", "okay", "ok", "yes", "yeah", "yeah, well", "uh", "um",
+  "the", "the end", "and approve", "and approve, and approve",
+  "subtitles by", "amara.org", "mbc", "sbs", "subscribe", "like and subscribe",
+  "hey jarvis bye jarvis", "hey jarvis, bye jarvis", "hey jarvis. bye jarvis",
+]);
+
+const SINGLE_WORD_COMMANDS = new Set([
+  "stop", "pause", "resume", "play", "lock", "approve", "reject",
+  "sleep", "standby", "status", "cancel",
+]);
+
+function filterWhisperSttText(rawText) {
+  const cleaned = String(rawText || "").trim();
+  const norm = cleaned
+    .toLowerCase()
+    .replace(/[.?!,]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!norm) return { text: "", filtered: cleaned || undefined };
+  if (
+    WHISPER_HALLUCINATIONS.has(norm) ||
+    (norm.includes("hey jarvis") && norm.includes("bye jarvis")) ||
+    (norm.includes("uday") && norm.includes("whatsapp") && norm.includes("gmail"))
+  ) {
+    return { text: "", filtered: cleaned };
+  }
+  const words = norm.split(/\s+/).filter(Boolean);
+  if (words.length === 1 && !SINGLE_WORD_COMMANDS.has(norm)) {
+    return { text: "", filtered: cleaned };
+  }
+  return { text: cleaned };
+}
+
 function broadcast(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of sseClients) {
@@ -590,7 +625,7 @@ const server = http.createServer(async (req, res) => {
           fd.append("model", "whisper-large-v3-turbo");
           fd.append("language", "en");
           fd.append("temperature", "0");
-          fd.append("prompt", "Hey Jarvis, Bye Jarvis, Uday, WhatsApp, Gmail, Nirma, lock, shutdown, approve, reject");
+          fd.append("prompt", "Hey Jarvis. Bye Jarvis.");
           const gResp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
             method: "POST",
             headers: { Authorization: `Bearer ${groqKey}` },
@@ -599,27 +634,11 @@ const server = http.createServer(async (req, res) => {
           });
           if (gResp.ok) {
             const gData = await gResp.json();
-            const rawText = String(gData?.text || "").trim();
-            const norm = rawText.toLowerCase().replace(/[.?!,]+$/g, "").trim();
-            const WHISPER_HALLUCINATIONS = new Set([
-              "thank you", "thanks", "thanks for watching", "thank you for watching",
-              "hgtv", "you", "bye", "okay", "ok", "yes", "yeah", "yeah, well", "uh", "um",
-              "the", "the end", "and approve", "and approve, and approve",
-              "subtitles by", "amara.org", "mbc", "sbs", "subscribe", "like and subscribe",
-            ]);
-            const SINGLE_WORD_COMMANDS = new Set([
-              "stop", "pause", "resume", "play", "lock", "approve", "reject",
-              "sleep", "standby", "status", "cancel",
-            ]);
-            const words = norm.split(/\s+/).filter(Boolean);
-            const isHallucination =
-              !norm ||
-              WHISPER_HALLUCINATIONS.has(norm) ||
-              (words.length === 1 && !SINGLE_WORD_COMMANDS.has(norm));
+            const filtered = filterWhisperSttText(gData?.text);
             return sendJson(res, 200, {
               ok: true,
-              text: isHallucination ? "" : rawText,
-              filtered: isHallucination ? rawText : undefined,
+              text: filtered.text,
+              filtered: filtered.filtered,
               model: "groq/whisper-large-v3-turbo",
             });
           }
@@ -635,6 +654,10 @@ const server = http.createServer(async (req, res) => {
         signal: AbortSignal.timeout(15000),
       });
       const data = await sttResp.json();
+      if (sttResp.ok && data && typeof data.text === "string") {
+        const filtered = filterWhisperSttText(data.text);
+        return sendJson(res, 200, { ...data, text: filtered.text, filtered: filtered.filtered });
+      }
       return sendJson(res, sttResp.status, data);
     }
 
