@@ -28,12 +28,13 @@ jobs:
           gradle-version: '8.7'
 
       - name: Decode Persistent Debug Keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/jarvis-debug.keystore"
-          chmod 600 "$RUNNER_TEMP/jarvis-debug.keystore"
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/jarvis-debug.keystore"
+            chmod 600 "$RUNNER_TEMP/jarvis-debug.keystore"
+          fi
 
       - name: Build Debug APK
         working-directory: mobile/android-agent
