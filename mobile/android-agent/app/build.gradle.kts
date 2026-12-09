@@ -20,10 +20,8 @@ android {
             val envPath = System.getenv("ANDROID_KEYSTORE_PATH")
                 ?: "${System.getProperty("user.home")}/.jarvis/android-debug.keystore"
             val envPass = System.getenv("ANDROID_KEYSTORE_PASS")
-                ?: runCatching {
-                    java.io.File("${System.getProperty("user.home")}/.jarvis/android-keystore-pass")
-                        .takeIf { it.exists() }?.readText()?.trim()
-                }.getOrNull()
+                ?: file("${System.getProperty("user.home")}/.jarvis/android-keystore-pass")
+                    .takeIf { it.exists() }?.readText()?.trim()
             val ksFile = file(envPath)
             if (ksFile.exists() && !envPass.isNullOrBlank()) {
                 storeFile = ksFile
