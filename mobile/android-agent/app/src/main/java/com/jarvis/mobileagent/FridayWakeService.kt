@@ -121,11 +121,14 @@ class FridayWakeService : Service() {
     @Volatile
     private var isSpeakingTts = false
     @Volatile
+    private var speechGeneration: Long = 0L
+    @Volatile
     private var lastTtsEndedAt: Long = 0L
     @Volatile
     private var isExecutingCommand = false
     @Volatile
     private var usingAudioRecordVad = false
+    private var activeExecutionJob: Job? = null
     private var continuousVadJob: Job? = null
     private var destroyed = false
     private var pendingApprovalDeferred: CompletableDeferred<Boolean>? = null
@@ -537,8 +540,27 @@ class FridayWakeService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun speak(text: String, persona: String = activePersona) {
+    private fun stopActiveSpeech() {
+        speechGeneration++
+        isSpeakingTts = false
+        runCatching {
+            activeMediaPlayer?.stop()
+            activeMediaPlayer?.release()
+        }
+        activeMediaPlayer = null
+        runCatching { tts?.stop() }
+        lastTtsEndedAt = System.currentTimeMillis()
+    }
+
+    private fun speak(
+        text: String,
+        persona: String = activePersona,
+        allowWhileSleeping: Boolean = false
+    ) {
         if (text.isBlank()) return
+        if (!allowWhileSleeping && !isAwake) return
+        stopActiveSpeech()
+        val gen = ++speechGeneration
         isSpeakingTts = true
         mainHandler.post { runCatching { recognizer?.cancel() } }
 
@@ -546,23 +568,48 @@ class FridayWakeService : Service() {
         val voiceName = if (useMale) "am_fenrir" else "af_bella"
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val hubUrl = prefs.getString("hub_url", "")?.trim()?.trimEnd('/').orEmpty()
+        val hubGistUrl = prefs.getString("hub_gist_url", "")?.trim().orEmpty()
         val hubToken = prefs.getString("hub_token", "")?.trim().orEmpty()
-        if (hubUrl.startsWith("https://") && hubToken.isNotEmpty()) {
+        if ((hubUrl.startsWith("https://") || hubGistUrl.startsWith("https://")) && hubToken.isNotEmpty()) {
             scope.launch(Dispatchers.IO) {
-                val wav = fetchKokoroWav(hubUrl, hubToken, text, voice = voiceName)
-                if (wav != null && wav.isNotEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        playWavBytes(wav, fallbackText = text, male = useMale)
+                var wav = if (hubUrl.startsWith("https://")) {
+                    fetchKokoroWav(hubUrl, hubToken, text, voice = voiceName)
+                } else null
+                if ((wav == null || wav.isEmpty()) && hubGistUrl.startsWith("https://")) {
+                    val freshUrl = resolveTunnelFromGist(hubGistUrl)
+                    if (!freshUrl.isNullOrBlank() && freshUrl != hubUrl) {
+                        prefs.edit().putString("hub_url", freshUrl).apply()
+                        wav = fetchKokoroWav(freshUrl, hubToken, text, voice = voiceName)
                     }
-                } else {
-                    withContext(Dispatchers.Main) {
-                        speakWithAndroidTts(text, male = useMale)
+                }
+                withContext(Dispatchers.Main) {
+                    if (gen != speechGeneration || (!allowWhileSleeping && !isAwake)) {
+                        isSpeakingTts = false
+                        return@withContext
+                    }
+                    if (wav != null && wav.isNotEmpty()) {
+                        playWavBytes(wav, fallbackText = text, male = useMale, allowWhileSleeping = allowWhileSleeping)
+                    } else {
+                        speakWithAndroidTts(text, male = useMale, allowWhileSleeping = allowWhileSleeping)
                     }
                 }
             }
             return
         }
-        speakWithAndroidTts(text, male = useMale)
+        speakWithAndroidTts(text, male = useMale, allowWhileSleeping = allowWhileSleeping)
+    }
+
+    private fun resolveTunnelFromGist(gistUrl: String): String? {
+        return runCatching {
+            val conn = (URL(gistUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3000
+                readTimeout = 4000
+            }
+            if (conn.responseCode !in 200..299) return@runCatching null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (body.startsWith("https://")) body.trimEnd('/') else null
+        }.getOrNull()
     }
 
     private fun fetchKokoroWav(hubUrl: String, hubToken: String, text: String, voice: String): ByteArray? {
@@ -586,14 +633,23 @@ class FridayWakeService : Service() {
         }.getOrNull()
     }
 
-    private fun playWavBytes(wav: ByteArray, fallbackText: String, male: Boolean) {
+    private fun playWavBytes(
+        wav: ByteArray,
+        fallbackText: String,
+        male: Boolean,
+        allowWhileSleeping: Boolean = false
+    ) {
+        if (!allowWhileSleeping && !isAwake) {
+            isSpeakingTts = false
+            return
+        }
         val tmpFile = runCatching {
             File(cacheDir, "jarvis_tts_${System.currentTimeMillis()}.wav").also { f ->
                 FileOutputStream(f).use { it.write(wav) }
             }
         }.getOrNull()
         if (tmpFile == null) {
-            speakWithAndroidTts(fallbackText, male = male)
+            speakWithAndroidTts(fallbackText, male = male, allowWhileSleeping = allowWhileSleeping)
             return
         }
         runCatching {
@@ -630,12 +686,16 @@ class FridayWakeService : Service() {
             }
         }.onFailure {
             tmpFile.delete()
-            speakWithAndroidTts(fallbackText, male = male)
+            speakWithAndroidTts(fallbackText, male = male, allowWhileSleeping = allowWhileSleeping)
         }
     }
 
-    private fun speakWithAndroidTts(text: String, male: Boolean) {
-        if (!ttsReady || text.isBlank()) {
+    private fun speakWithAndroidTts(
+        text: String,
+        male: Boolean,
+        allowWhileSleeping: Boolean = false
+    ) {
+        if (!ttsReady || text.isBlank() || (!allowWhileSleeping && !isAwake)) {
             isSpeakingTts = false
             return
         }
@@ -879,12 +939,19 @@ class FridayWakeService : Service() {
                 val sleptPersona = activePersona
                 isAwake = false
                 pendingGoalAfterUnlock = null
+                pendingApprovalDeferred?.takeIf { !it.isCompleted }?.complete(false)
+                pendingApprovalDeferred = null
+                activeExecutionJob?.cancel()
+                activeExecutionJob = null
+                JarvisAccessibilityService.emergencyStopped.set(true)
+                isExecutingCommand = false
                 sessionTurns.clear()
                 lastCapturedOutput = ""
+                stopActiveSpeech()
                 wakeStatusText = "Sleeping (say \"Hey JARVIS\" or \"Hey FRIDAY\")"
                 refreshNotification()
                 Log.i("FridayWakeService", "Sleep command heard ($sleptPersona): $spoken")
-                speak("Standing by.", persona = sleptPersona)
+                speak("Standing by.", persona = sleptPersona, allowWhileSleeping = true)
             }
             return
         }
@@ -953,9 +1020,11 @@ class FridayWakeService : Service() {
         val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         val needsUi = uiActionRegex.containsMatchIn(goal)
 
+        activeExecutionJob?.cancel()
+        JarvisAccessibilityService.emergencyStopped.set(false)
         isExecutingCommand = true
-        wakeStatusText = "FRIDAY Running: $goal"
-        scope.launch {
+        wakeStatusText = "$activePersona Running: $goal"
+        activeExecutionJob = scope.launch {
             try {
                 val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val config = ProviderConfig(
