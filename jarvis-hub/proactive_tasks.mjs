@@ -109,7 +109,7 @@ async function classifyWithAi(snippets) {
     "2. NEVER mix times, subjects, or details from one message into another. Each timestamped line may be a separate topic.",
     "3. PRESERVE CONDITIONS & AUDIENCE: If a message says 'for those who missed', 'absent students', 'Batch A', or 'optional', include that exact condition in the task (e.g. 'If you missed DVS test: scheduled at 12:30 PM').",
     "4. Keep exact time ranges (e.g. '3:50 PM - 6:00 PM').",
-    "5. SPEAKER & PERSPECTIVE (CRITICAL): Incoming messages are written BY the sender/group, NOT by Uday. If someone describes their own problem (e.g. 'game is not opening on my laptop', 'my phone broke', 'I got an error'), that is THEIR device/problem, NOT Uday's. Do NOT extract it as Uday's task unless they explicitly ask Uday to help/reply/fix it — and even then, always name the sender and say 'their laptop/device', NEVER claim it is Uday's laptop or Uday's task.",
+    "5. SPEAKER, PERSPECTIVE & THREAD RESOLUTION (CRITICAL): Messages labeled 'Uday (me):' are written by Uday; all other lines are written by the external sender. Understand the full two-way conversation: (a) if an external sender describes their own issue/situation without asking Uday to do something, it is NOT Uday's task; (b) if they ask Uday for help, name the sender and say 'their' device/request, never 'Uday's'; (c) if 'Uday (me):' already replied, answered, or resolved it in the thread, do NOT extract it as an open task.",
     `Current local date/time: ${new Date().toISOString()}`,
     "",
     "Snippets:",
@@ -433,12 +433,14 @@ export function formatGentleReminder(openTasks, dueReminders = []) {
   return `Sir, did you complete "${top.task}" from ${sourceLabel}${duePart}?${extra} Say "mark done" or tell me if you want help with it.`;
 }
 
-export function clusterWhatsAppMessages(messages, maxGapMinutes = 25) {
+export function clusterWhatsAppMessages(messages, maxGapMinutes = 25, senderLabel = "Contact") {
   const clusters = [];
   let current = null;
   for (const m of messages || []) {
     const body = m.text || (m.attachmentTitle ? `[Attachment: ${m.attachmentTitle}]` : "");
     if (!body) continue;
+    const speaker = m.fromMe ? "Uday (me)" : (m.senderName || senderLabel);
+    const line = `[${m.sentAt || ""}] ${speaker}: ${body}`;
     const tsMs = m.sentAt ? Date.parse(String(m.sentAt).replace(" ", "T")) : NaN;
     const prevMs = current?.lastMs;
     const gapMins =
@@ -448,16 +450,18 @@ export function clusterWhatsAppMessages(messages, maxGapMinutes = 25) {
       current = {
         sentAt: m.sentAt || "",
         lastMs: tsMs,
-        lines: [`[${m.sentAt || ""}] ${body}`],
+        hasIncoming: !m.fromMe,
+        lines: [line],
       };
       clusters.push(current);
     } else {
       current.sentAt = m.sentAt || current.sentAt;
       current.lastMs = Number.isFinite(tsMs) ? tsMs : current.lastMs;
-      current.lines.push(`[${m.sentAt || ""}] ${body}`);
+      if (!m.fromMe) current.hasIncoming = true;
+      current.lines.push(line);
     }
   }
-  return clusters;
+  return clusters.filter((c) => c.hasIncoming);
 }
 
 export async function scanForTasksAndDeadlines({
@@ -474,14 +478,14 @@ export async function scanForTasksAndDeadlines({
         const chatType = classifyWhatsAppChatType(chat.jid);
         const detail = await whatsappRead({
           chatName: chat.name,
-          limit: 5,
+          limit: 8,
           sqlitePath,
           messageRoot,
         });
-        const incomingMsgs = (detail.messages || []).filter(
-          (m) => !m.fromMe && (m.text || m.attachmentTitle)
+        const threadMsgs = (detail.messages || []).filter(
+          (m) => m.text || m.attachmentTitle
         );
-        const clusters = clusterWhatsAppMessages(incomingMsgs, 25);
+        const clusters = clusterWhatsAppMessages(threadMsgs, 25, chat.name);
         for (const cl of clusters) {
           snippets.push({
             chatType,
