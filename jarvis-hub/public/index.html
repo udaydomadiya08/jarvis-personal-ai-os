@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1, maximum-scale=5, user-scalable=yes"
     />
-    <title>JARVIS — Personal AI OS</title>
+    <title>SUNDAY — Personal AI OS</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/styles.css?v=23" />
   </head>
@@ -15,12 +15,12 @@
       <div class="top-row">
         <div class="brand">
           <span class="dot" id="connDot"></span>
-          <span>JARVIS OS</span>
+          <span>SUNDAY OS</span>
           <span class="badge" id="vaultBadge">0 notes</span>
         </div>
         <div class="row">
           <button class="pill" id="liveOverlayBtn" style="border-color:#4f8cff;color:#eef2ff;">✦ Live</button>
-          <button class="pill" id="headerJarvisBtn">Jarvis: OFF</button>
+          <button class="pill" id="headerJarvisBtn">Sunday: OFF</button>
           <button class="pill" id="ttsToggle">Voice: Fenrir</button>
           <button class="pill" id="reloadAppBtn" title="Reload latest UI">↻</button>
           <button class="pill" id="authBtn">Token</button>
@@ -115,7 +115,7 @@
             <button class="btn secondary special-key" data-key="ToggleDock">Dock</button>
             <button class="btn secondary special-key" data-key="MissionControl">3↑</button>
             <button class="btn secondary" id="toggleFsPadBtn">Pad: ON</button>
-            <button class="btn secondary" id="fsJarvisBtn">Jarvis: OFF</button>
+            <button class="btn secondary" id="fsJarvisBtn">Sunday: OFF</button>
             <button class="btn secondary mic" id="fsMicBtn">Speak</button>
             <button class="btn" id="exitFullscreenBtn" style="background:#ef4444;">✕ Exit</button>
           </div>
@@ -208,7 +208,7 @@
 
     <div id="liveOverlay" class="live-overlay hidden-box">
       <div class="live-top">
-        <span class="badge">JARVIS LIVE · Fenrir</span>
+        <span class="badge">SUNDAY LIVE · Fenrir</span>
         <span id="liveStateBadge" class="badge">Listening...</span>
       </div>
       <div class="live-center">
@@ -216,7 +216,7 @@
         <button id="liveOrb" class="live-orb listening" type="button" aria-label="Tap to interrupt or talk">
           <span id="liveOrbIcon">🎙</span>
         </button>
-        <div id="liveYouText" class="live-caption user">Say anything to Jarvis...</div>
+        <div id="liveYouText" class="live-caption user">Say anything to Sunday...</div>
         <div id="liveAiText" class="live-caption ai">Tap the orb anytime to interrupt.</div>
         <form class="row" id="liveTypeForm" style="width:min(360px,90vw);">
           <input type="text" id="liveTypeInput" placeholder="Or type here to talk to Fenrir..." autocomplete="off" />
@@ -225,7 +225,7 @@
       </div>
       <div class="live-bottom">
         <button class="btn secondary" id="liveWatchBtn">👁 Screen: ON</button>
-        <button class="btn secondary" id="liveStandbyBtn">🌙 Standby ("Hey Jarvis")</button>
+        <button class="btn secondary" id="liveStandbyBtn">🌙 Standby ("Hey Sunday")</button>
         <button class="btn secondary" id="liveTestVoiceBtn">🔊 Test Voice</button>
         <button class="btn secondary" id="liveMuteBtn">Mute Mic</button>
         <button class="btn secondary" id="liveToScreenBtn">Control Screen</button>

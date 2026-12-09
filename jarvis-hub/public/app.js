@@ -21,7 +21,7 @@ function scheduleAutoStandby() {
         btn.textContent = '☀️ Wake Now';
         btn.classList.add("active");
       }
-      setLiveOrbState("listening", 'Auto-standby · Say "Hey Jarvis"');
+      setLiveOrbState("listening", 'Auto-standby · Say "Hey Sunday"');
     }
   }, 25000);
 }
@@ -250,9 +250,9 @@ async function speakText(text) {
     if (gen === speakGeneration) {
       isSpeaking = false;
       const idleLabel = wakeStandby
-        ? 'Standby · Say "Hey Jarvis"'
+        ? 'Standby · Say "Hey Sunday"'
         : handsFree
-        ? 'Active · Say "Bye Jarvis" to sleep'
+        ? 'Active · Say "Bye Sunday" to sleep'
         : "Tap orb to talk";
       setLiveOrbState("listening", idleLabel);
       if (handsFree && window.__jarvisStartListening) {
@@ -403,8 +403,8 @@ async function sendPrompt(prompt) {
       btn.textContent = '☀️ Wake Now';
       btn.classList.add("active");
     }
-    if (aiEl) aiEl.textContent = 'Standby · Silent until you say "Hey Jarvis".';
-    setLiveOrbState("listening", 'Standby · Say "Hey Jarvis"');
+    if (aiEl) aiEl.textContent = 'Standby · Silent until you say "Hey Sunday".';
+    setLiveOrbState("listening", 'Standby · Say "Hey Sunday"');
     if (handsFree && !isSpeaking) setTimeout(startListening, 300);
     return;
   }
@@ -618,7 +618,7 @@ const headerJarvisBtn = document.getElementById("headerJarvisBtn");
 const fsJarvisBtn = document.getElementById("fsJarvisBtn");
 
 function syncJarvisButtons() {
-  const label = `Jarvis: ${handsFree ? "ON" : "OFF"}`;
+  const label = `Sunday: ${handsFree ? "ON" : "OFF"}`;
   if (handsFreeBtn) {
     handsFreeBtn.textContent = `Hands-Free: ${handsFree ? "ON" : "OFF"}`;
     handsFreeBtn.classList.toggle("active", handsFree);
@@ -728,7 +728,7 @@ function syncJarvisButtons() {
   function syncStandbyButton() {
     const btn = document.getElementById("liveStandbyBtn");
     if (!btn) return;
-    btn.textContent = wakeStandby ? '☀️ Wake Now' : '🌙 Standby ("Hey Jarvis")';
+    btn.textContent = wakeStandby ? '☀️ Wake Now' : '🌙 Standby ("Hey Sunday")';
     btn.classList.toggle("active", wakeStandby);
   }
 
@@ -750,8 +750,8 @@ function syncJarvisButtons() {
       });
       const data = await resp.json();
       const raw = String(data?.text || "").trim();
-      const wakeRe = /\b(hey|hi|ok|okay|yo|hello)?[\s,]*(jarv[iea]s|jervis|darvis|jarbus|darby)\b/i;
-      const byeRe = /\b(bye|by|buy|goodbye|good\s*bye|sleep|go to sleep|standby|stop listening|shut up)[\s,]*(jarv[iea]s|jervis|darby|jeremy|service)?\b/i;
+      const wakeRe = /\b(hey|hi|ok|okay|yo|hello)[\s,]*(sun[\s-]?day|sanday|sunde|sundae|son[\s-]?day)\b/i;
+      const byeRe = /\b(bye|by|buy|goodbye|good\s*bye|sleep|go to sleep|standby|stop listening|shut up)[\s,]*(sun[\s-]?day|sanday|sunde|sundae|son[\s-]?day|service)?\b/i;
 
       if (wakeStandby) {
         if (raw && wakeRe.test(raw) && !byeRe.test(raw)) {
@@ -760,22 +760,22 @@ function syncJarvisButtons() {
           syncStandbyButton();
           playWakeChime(true);
           const afterWake = raw
-            .replace(/^.*?\b(jarv[iea]s|jervis|darvis|jarbus|darby)\b[,:\s.?!-]*/i, "")
+            .replace(/^.*?\b(sun[\s-]?day|sanday|sunde|sundae|son[\s-]?day)\b[,:\s.?!-]*/i, "")
             .trim();
           if (youEl) youEl.textContent = `Wake heard: "${raw}"`;
           if (afterWake.replace(/[.?!]/g, "").trim().length > 2) {
             await sendPrompt(afterWake);
             return;
           }
-          if (aiEl) aiEl.textContent = "Active session started. Say 'Bye Jarvis' anytime to sleep.";
+          if (aiEl) aiEl.textContent = "Active session started. Say 'Bye Sunday' anytime to sleep.";
           speakQuick("Yes, listening.");
           if (handsFree && !isSpeaking) setTimeout(startListening, 900);
           return;
         }
         if (youEl && raw) {
-          youEl.textContent = `Standby ignored: "${raw}" (say "Hey Jarvis")`;
+          youEl.textContent = `Standby ignored: "${raw}" (say "Hey Sunday")`;
         }
-        setLiveOrbState("listening", 'Standby · Say "Hey Jarvis"');
+        setLiveOrbState("listening", 'Standby · Say "Hey Sunday"');
         if (handsFree && !isSpeaking) startListening();
         return;
       }
@@ -783,7 +783,7 @@ function syncJarvisButtons() {
       if (
         raw &&
         byeRe.test(raw) &&
-        /\b(jarv[iea]s|jervis|darby|jeremy|service|go to sleep|standby|stop listening|shut up)\b/i.test(raw)
+        /\b(sun[\s-]?day|sanday|sunde|sundae|son[\s-]?day|service|go to sleep|standby|stop listening|shut up)\b/i.test(raw)
       ) {
         wakeStandby = true;
         interruptSpeaking();
@@ -791,8 +791,8 @@ function syncJarvisButtons() {
         playWakeChime(false);
         speakQuick("Standing by.");
         if (youEl) youEl.textContent = `Sleeping: "${raw}"`;
-        if (aiEl) aiEl.textContent = 'Standby · Silent until you say "Hey Jarvis".';
-        setLiveOrbState("listening", 'Standby · Say "Hey Jarvis"');
+        if (aiEl) aiEl.textContent = 'Standby · Silent until you say "Hey Sunday".';
+        setLiveOrbState("listening", 'Standby · Say "Hey Sunday"');
         const waitForByeTts = () => {
           if (!handsFree || isSpeaking) return;
           if ("speechSynthesis" in window && window.speechSynthesis.speaking) {
@@ -805,7 +805,7 @@ function syncJarvisButtons() {
         return;
       }
 
-      const cleaned = raw.replace(/^(hey|hi|ok|okay)?\s*(jarv[iea]s|jervis|darvis)[,:\s]*/i, "").trim();
+      const cleaned = raw.replace(/^(hey|hi|ok|okay)?\s*(sun[\s-]?day|sanday|sunde|sundae|son[\s-]?day)[,:\s]*/i, "").trim();
       if (cleaned) {
         scheduleAutoStandby();
         if (youEl) youEl.textContent = `You: "${cleaned}"`;
@@ -816,9 +816,9 @@ function syncJarvisButtons() {
     setLiveOrbState(
       "listening",
       wakeStandby
-        ? 'Standby · Say "Hey Jarvis"'
+        ? 'Standby · Say "Hey Sunday"'
         : handsFree
-        ? 'Active · Say "Bye Jarvis" to sleep'
+        ? 'Active · Say "Bye Sunday" to sleep'
         : "Tap orb to talk"
     );
     if (handsFree && !isSpeaking) startListening();
@@ -831,7 +831,7 @@ function syncJarvisButtons() {
     setMicButtonsListening(true);
     setLiveOrbState(
       "listening",
-      wakeStandby ? 'Standby · Say "Hey Jarvis"' : 'Listening... ("Bye Jarvis" to sleep)'
+      wakeStandby ? 'Standby · Say "Hey Sunday"' : 'Listening... ("Bye Sunday" to sleep)'
     );
     try {
       const stream = await ensureMicStream();
@@ -957,13 +957,13 @@ function syncJarvisButtons() {
     } else {
       setLiveOrbState(
         "listening",
-        wakeStandby ? 'Standby · Say "Hey Jarvis"' : 'Active · Say "Bye Jarvis" to sleep'
+        wakeStandby ? 'Standby · Say "Hey Sunday"' : 'Active · Say "Bye Sunday" to sleep'
       );
       const aiEl = document.getElementById("liveAiText");
       if (aiEl) {
         aiEl.textContent = wakeStandby
-          ? 'Standby mode active. Say "Hey Jarvis" to wake.'
-          : 'Active session resumed. Say "Bye Jarvis" to sleep.';
+          ? 'Standby mode active. Say "Hey Sunday" to wake.'
+          : 'Active session resumed. Say "Bye Sunday" to sleep.';
       }
     }
   });
@@ -974,7 +974,7 @@ function syncJarvisButtons() {
   });
   document.getElementById("liveTestVoiceBtn")?.addEventListener("click", () => {
     unlockAudio();
-    speakText("Jarvis voice online. I am ready.");
+    speakText("Sunday voice online. I am ready.");
   });
   document.getElementById("liveOrb")?.addEventListener("click", () => {
     unlockAudio();

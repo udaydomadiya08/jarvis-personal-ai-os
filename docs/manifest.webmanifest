@@ -1,7 +1,7 @@
 {
-  "name": "JARVIS Hub",
-  "short_name": "JARVIS",
-  "description": "Always-on JARVIS Command Center",
+  "name": "SUNDAY Hub",
+  "short_name": "SUNDAY",
+  "description": "Always-on SUNDAY Command Center",
   "start_url": "/jarvis-personal-ai-os/",
   "scope": "/jarvis-personal-ai-os/",
   "display": "standalone",

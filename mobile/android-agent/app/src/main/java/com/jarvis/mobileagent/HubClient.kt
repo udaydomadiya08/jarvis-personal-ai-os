@@ -94,7 +94,7 @@ object HubClient {
         }.toString()
         val submitResp = request(context, "POST", "/api/chat?async=true", body, timeoutMs = 10000)
             ?: return "Couldn't reach your Mac hub right now."
-        if (!submitResp.ok) return "Mac JARVIS couldn't process that right now."
+        if (!submitResp.ok) return "Mac SUNDAY couldn't process that right now."
 
         val submitJson = runCatching { JSONObject(submitResp.text) }.getOrNull()
         val jobId = submitJson?.optString("jobId", "").orEmpty()
@@ -112,7 +112,7 @@ object HubClient {
             val pollJson = runCatching { JSONObject(pollResp.text) }.getOrNull() ?: continue
             when (pollJson.optString("status", "running")) {
                 "done" -> return parseChatPayload(pollJson.optJSONObject("result"))
-                "error" -> return pollJson.optString("error", "Mac JARVIS hit an error.").ifBlank { "Mac JARVIS hit an error." }
+                "error" -> return pollJson.optString("error", "Mac SUNDAY hit an error.").ifBlank { "Mac SUNDAY hit an error." }
             }
         }
         return "Cancelled."

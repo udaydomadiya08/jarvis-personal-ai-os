@@ -76,7 +76,7 @@ class FridayWakeService : Service() {
             private set
 
         @Volatile
-        var wakeStatusText: String = "Sleeping (say \"Hey JARVIS\" or \"Hey FRIDAY\")"
+        var wakeStatusText: String = "Sleeping (say \"Hey SUNDAY\" or \"Hey FRIDAY\")"
             private set
 
         fun isEnabled(context: Context): Boolean {
@@ -136,11 +136,11 @@ class FridayWakeService : Service() {
     private var lastCapturedOutput: String = ""
 
     private val wakeRegex = Regex(
-        "\\b(?:hey|hi|ok|okay|yo|hello|have|a)[\\s,]+(fr[ie]+d+a+y|hriday|frieda|riday|frija|jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis)\\b",
+        "\\b(?:hey|hi|ok|okay|yo|hello|have|a)[\\s,]+(fr[ie]+d+a+y|hriday|frieda|riday|frija|sun[\\s-]?day|sanday|sunde|sundae|son[\\s-]?day)\\b",
         RegexOption.IGNORE_CASE
     )
     private val sleepRegex = Regex(
-        "\\b(?:(?:bye|by|buy|bi|my|goodbye|good\\s*bye|goodnight)[\\s,]+(?:fr[ie]+d+a+y|hriday|frieda|riday|frija|jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis|jeremy)|go\\s+to\\s+sleep|stop\\s+listening|standby|shut\\s*up|shut\\s*off)\\b",
+        "\\b(?:(?:bye|by|buy|bi|my|goodbye|good\\s*bye|goodnight)[\\s,]+(?:fr[ie]+d+a+y|hriday|frieda|riday|frija|sun[\\s-]?day|sanday|sunde|sundae|son[\\s-]?day)|go\\s+to\\s+sleep|stop\\s+listening|standby|shut\\s*up|shut\\s*off)\\b",
         RegexOption.IGNORE_CASE
     )
     private val uiActionRegex = Regex(
@@ -245,7 +245,7 @@ class FridayWakeService : Service() {
                     pendingGoalAfterUnlock = null
                     sessionTurns.clear()
                     lastCapturedOutput = ""
-                    wakeStatusText = "Sleeping (say \"Hey JARVIS\" or \"Hey FRIDAY\")"
+                    wakeStatusText = "Sleeping (say \"Hey SUNDAY\" or \"Hey FRIDAY\")"
                     refreshNotification()
                     Log.i("FridayWakeService", "Auto-standby after 45s silence")
                 }
@@ -499,14 +499,19 @@ class FridayWakeService : Service() {
             val hallucinations = setOf(
                 "", "thank you", "thanks", "thanks for watching", "thank you for watching",
                 "you", "the", "uh", "um", "bye", "okay", "ok", "subtitles by",
-                "jarvis, friday", "jarvis friday", "listening", "standing by",
+                "jarvis, friday", "jarvis friday", "sunday, friday", "sunday friday", "listening", "standing by",
                 "yes, jarvis listening", "yes jarvis listening",
+                "yes, sunday listening", "yes sunday listening",
                 "yes, friday listening", "yes friday listening",
                 "jarvis. friday. hey friday. bye friday. hey jarvis. bye jarvis",
                 "hey jarvis. hey friday. bye jarvis. bye friday",
-                "hey jarvis hey friday bye jarvis bye friday"
+                "hey jarvis hey friday bye jarvis bye friday",
+                "sunday. friday. hey friday. bye friday. hey sunday. bye sunday",
+                "hey sunday. hey friday. bye sunday. bye friday",
+                "hey sunday hey friday bye sunday bye friday"
             )
             if (norm in hallucinations || (norm.contains("hey jarvis") && norm.contains("bye jarvis")) ||
+                (norm.contains("hey sunday") && norm.contains("bye sunday")) ||
                 (norm.contains("hey friday") && norm.contains("bye friday"))
             ) null else text
         }.getOrNull()
@@ -584,7 +589,7 @@ class FridayWakeService : Service() {
         isSpeakingTts = true
         mainHandler.post { runCatching { recognizer?.cancel() } }
 
-        val useMale = persona.equals("JARVIS", ignoreCase = true)
+        val useMale = persona.equals("SUNDAY", ignoreCase = true)
         val voiceName = if (useMale) "am_fenrir" else "af_bella"
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val hubUrl = prefs.getString("hub_url", "")?.trim().orEmpty()
@@ -776,10 +781,10 @@ class FridayWakeService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("JARVIS & FRIDAY Voice Wake")
+            .setContentTitle("SUNDAY & FRIDAY Voice Wake")
             .setContentText(
                 if (isAwake) "$activePersona Awake — say 'Bye $activePersona' to sleep"
-                else "Sleeping — say 'Hey JARVIS' or 'Hey FRIDAY'"
+                else "Sleeping — say 'Hey SUNDAY' or 'Hey FRIDAY'"
             )
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
@@ -902,7 +907,7 @@ class FridayWakeService : Service() {
         ) {
             "FRIDAY"
         } else {
-            "JARVIS"
+            "SUNDAY"
         }
     }
 
@@ -1031,10 +1036,10 @@ class FridayWakeService : Service() {
                     return@launch
                 }
 
-                // JARVIS persona controls Mac (jarvis-hub) unless user explicitly asks for phone control
+                // SUNDAY persona controls Mac (jarvis-hub) unless user explicitly asks for phone control
                 val forcePhone = Regex("\\b(on\\s+my\\s+phone|this\\s+phone|on\\s+mobile)\\b", RegexOption.IGNORE_CASE)
                     .containsMatchIn(goal)
-                if (activePersona.equals("JARVIS", ignoreCase = true) && !forcePhone) {
+                if (activePersona.equals("SUNDAY", ignoreCase = true) && !forcePhone) {
                     val macReply = HubClient.askMacHub(applicationContext, goal)
                     sessionTurns.add("User (Mac): $goal -> $macReply")
                     if (sessionTurns.size > 10) sessionTurns.removeAt(0)

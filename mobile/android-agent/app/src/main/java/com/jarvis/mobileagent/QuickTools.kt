@@ -135,7 +135,7 @@ object QuickTools {
         return runCatching {
             val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
                 putExtra(AlarmClock.EXTRA_LENGTH, seconds)
-                putExtra(AlarmClock.EXTRA_MESSAGE, "JARVIS Timer")
+                putExtra(AlarmClock.EXTRA_MESSAGE, "SUNDAY Timer")
                 putExtra(AlarmClock.EXTRA_SKIP_UI, true)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -151,7 +151,7 @@ object QuickTools {
             val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
                 putExtra(AlarmClock.EXTRA_HOUR, hour)
                 putExtra(AlarmClock.EXTRA_MINUTES, minute)
-                putExtra(AlarmClock.EXTRA_MESSAGE, "JARVIS Alarm")
+                putExtra(AlarmClock.EXTRA_MESSAGE, "SUNDAY Alarm")
                 putExtra(AlarmClock.EXTRA_SKIP_UI, true)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

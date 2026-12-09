@@ -113,7 +113,7 @@ export async function executeApprovedPayload(item) {
 async function updateRealtimeContextSummary(chatId, prevSummary, userText, assistantText) {
   const fallback = [
     prevSummary ? prevSummary.slice(-900) : "",
-    `Uday: ${String(userText).slice(0, 140)} | Jarvis: ${String(assistantText).slice(0, 140)}`,
+    `Uday: ${String(userText).slice(0, 140)} | Sunday: ${String(assistantText).slice(0, 140)}`,
   ]
     .filter(Boolean)
     .join("\n")
@@ -123,7 +123,7 @@ async function updateRealtimeContextSummary(chatId, prevSummary, userText, assis
   const prompt = [
     "Update this rolling conversation context summary in 3-5 concise bullet points (facts, decisions, user preferences, active entities/tasks).",
     `Previous summary:\n${prevSummary || "(empty)"}`,
-    `New turn:\nUday: ${String(userText).slice(0, 400)}\nJarvis: ${String(assistantText).slice(0, 400)}`,
+    `New turn:\nUday: ${String(userText).slice(0, 400)}\nSunday: ${String(assistantText).slice(0, 400)}`,
   ].join("\n\n");
 
   try {
@@ -173,15 +173,15 @@ export async function handleUserPrompt(rawPrompt, { seeScreen = false, chatId = 
     chatId: targetChatId,
   });
 
-  // 1. Strict server-side sleep / "Bye Jarvis" gate (never speaks, never hits AI)
+  // 1. Strict server-side sleep / "Bye Sunday" gate (never speaks, never hits AI)
   if (
-    /^\s*(bye|by|buy|goodbye|good\s*bye|go to sleep|sleep|stop listening|shut up)\b[\s,]*(jarv[iea]s|jervis|darby|jeremy|service)?[.!\s]*$/i.test(
+    /^\s*(bye|by|buy|goodbye|good\s*bye|go to sleep|sleep|stop listening|shut up)\b[\s,]*(sun[\s-]?day|sanday|sunde|sundae|son[\s-]?day|jarv[iea]s|jervis|darby|jeremy|service)?[.!\s]*$/i.test(
       lower
     )
   ) {
     const msg = appendMessage({
       role: "assistant",
-      text: 'Standby · Silent until you say "Hey Jarvis".',
+      text: 'Standby · Silent until you say "Hey Sunday".',
       model: "wake-gate",
       mode: before.mode,
       silent: true,
@@ -405,7 +405,7 @@ export async function handleUserPrompt(rawPrompt, { seeScreen = false, chatId = 
   const vaultStats = getVaultStats();
   const fallbackReply = [
     `AI Brain could not reach an API provider (${brainRes.reason}).`,
-    `Open the Brain tab in Jarvis Hub and add a free Google Gemini API key (aistudio.google.com) or Groq key to unlock full AI Vision & Mac control (${vaultStats.totalNotes} Obsidian notes ready).`,
+    `Open the Brain tab in Sunday Hub and add a free Google Gemini API key (aistudio.google.com) or Groq key to unlock full AI Vision & Mac control (${vaultStats.totalNotes} Obsidian notes ready).`,
   ].join(" ");
   const msg = appendMessage({
     role: "assistant",

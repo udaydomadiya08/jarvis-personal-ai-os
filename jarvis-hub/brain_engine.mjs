@@ -117,8 +117,8 @@ function buildSystemAndTurnPrompt({
   hasImage,
 }) {
   return [
-    "You are JARVIS, Uday's autonomous AI Brain controlling his MacBook (macOS Apple Silicon, 8 GB RAM).",
-    "Identity rule: The user's name is ALWAYS Uday (never call him Darby, Jeremy, or Jarvis; those are voice-transcription mishearings of your name, JARVIS).",
+    "You are SUNDAY, Uday's autonomous AI Brain controlling his MacBook (macOS Apple Silicon, 8 GB RAM).",
+    "Identity rule: The user's name is ALWAYS Uday (never call him Sunday, Sanday, Sundae, or Jarvis; those are your assistant name or voice-transcription mishearings).",
     "Act like Gemini Live / an intelligent computer-use agent: reason from user intent, live screen, and tool outputs.",
     "",
     `Hardware: ${profile.arch}, ${profile.totalRamGb} GB RAM, ${profile.diskFreeGb ?? "?"} GB free SSD.`,
@@ -664,7 +664,7 @@ export async function runAgentBrain({
   const memoryContext = rag.text || "";
   const historyLines = (recentMessages || [])
     .slice(-10)
-    .map((m) => `${m.role === "user" ? "Uday" : "Jarvis"}: ${String(m.text || "").slice(0, 220)}`);
+    .map((m) => `${m.role === "user" ? "Uday" : "Sunday"}: ${String(m.text || "").slice(0, 220)}`);
   const recentChat = rollingSummary
     ? `Conversation context so far:\n${rollingSummary}\n\nRecent turns:\n${historyLines.join("\n")}`
     : historyLines.join("\n");
