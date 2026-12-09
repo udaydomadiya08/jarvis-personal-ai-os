@@ -144,7 +144,7 @@ class FridayWakeService : Service() {
         RegexOption.IGNORE_CASE
     )
     private val sleepRegex = Regex(
-        "\\b(?:bye|by|buy|bi|my|goodbye|good\\s*bye|goodnight|sleep|go\\s+to\\s+sleep|stop\\s+listening|standby|shut\\s*up|shut\\s*off)\\b(?:[\\s,]*(?:friday|jarv[ieaou]s|jervis|darvis|jarbus|darby|jeremy))?",
+        "\\b(?:(?:bye|by|buy|bi|my|goodbye|good\\s*bye|goodnight)[\\s,]+(?:fr[ie]+d+a+y|hriday|frieda|riday|frija|jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis|jeremy)|go\\s+to\\s+sleep|stop\\s+listening|standby|shut\\s*up|shut\\s*off)\\b",
         RegexOption.IGNORE_CASE
     )
     private val uiActionRegex = Regex(
@@ -154,6 +154,8 @@ class FridayWakeService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var pendingGoalAfterUnlock: String? = null
+    @Volatile
+    private var lastAwakeInteractionAt: Long = 0L
     @Volatile
     private var lastRecognizerActivityAt: Long = System.currentTimeMillis()
 
@@ -229,6 +231,23 @@ class FridayWakeService : Service() {
             }
         } else {
             startSpeechRecognizerFallback()
+        }
+        scope.launch {
+            while (!destroyed) {
+                delay(10_000L)
+                if (isAwake && !isExecutingCommand && !isSpeakingTts &&
+                    pendingApprovalDeferred == null &&
+                    (System.currentTimeMillis() - lastAwakeInteractionAt > 45_000L)
+                ) {
+                    isAwake = false
+                    pendingGoalAfterUnlock = null
+                    sessionTurns.clear()
+                    lastCapturedOutput = ""
+                    wakeStatusText = "Sleeping (say \"Hey JARVIS\" or \"Hey FRIDAY\")"
+                    refreshNotification()
+                    Log.i("FridayWakeService", "Auto-standby after 45s silence")
+                }
+            }
         }
     }
 
@@ -964,6 +983,7 @@ class FridayWakeService : Service() {
             if (wakeMatch != null) {
                 activePersona = personaFromMatch(wakeMatch)
                 isAwake = true
+                lastAwakeInteractionAt = System.currentTimeMillis()
                 wakeStatusText = "$activePersona AWAKE (say \"Bye $activePersona\" to sleep)"
                 refreshNotification()
                 val trailingGoal = spoken.substring(wakeMatch.range.last + 1).trim(' ', ',', '.', '!')
@@ -978,6 +998,7 @@ class FridayWakeService : Service() {
         }
 
         // Already awake: allow seamless persona switch ("Hey JARVIS" / "Hey FRIDAY") or run command
+        lastAwakeInteractionAt = System.currentTimeMillis()
         if (wakeMatch != null) {
             val nextPersona = personaFromMatch(wakeMatch)
             val switched = nextPersona != activePersona
@@ -1094,6 +1115,7 @@ class FridayWakeService : Service() {
                 speak(spokenReply)
             } finally {
                 isExecutingCommand = false
+                lastAwakeInteractionAt = System.currentTimeMillis()
                 wakeStatusText = if (isAwake) {
                     "$activePersona AWAKE (say \"Bye $activePersona\" to sleep)"
                 } else {
