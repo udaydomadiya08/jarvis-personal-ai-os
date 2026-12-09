@@ -96,7 +96,7 @@ function parseAiJson(raw) {
   }
 }
 
-async function classifyWithAi(snippets) {
+async function classifyWithAi(snippets, { allowHeuristic = false } = {}) {
   if (!snippets.length) return [];
   const prompt = [
     "You are Sunday Task & Deadline Intelligence for Uday.",
@@ -223,7 +223,7 @@ async function classifyWithAi(snippets) {
     }
   }
 
-  return heuristicExtractTasks(snippets);
+  return allowHeuristic ? heuristicExtractTasks(snippets) : [];
 }
 
 export function listIntelTasks(statusFilter = "") {
@@ -518,7 +518,7 @@ export async function scanForTasksAndDeadlines({
     }
   }
 
-  const extracted = await classifyWithAi(snippets);
+  const extracted = await classifyWithAi(snippets, { allowHeuristic: Boolean(sqlitePath) });
   const store = loadIntelStore();
   const existingKeys = new Set(store.tasks.map((t) => t.dedupeKey));
   const newlyAdded = [];
