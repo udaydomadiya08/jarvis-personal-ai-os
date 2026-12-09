@@ -89,7 +89,7 @@ object HubClient {
             put("prompt", prompt)
             put("seeScreen", false)
         }.toString()
-        val resp = request(context, "POST", "/api/chat", body, timeoutMs = 25000)
+        val resp = request(context, "POST", "/api/chat", body, timeoutMs = 65000)
             ?: return "Couldn't reach your Mac hub right now."
         if (!resp.ok) return "Mac JARVIS couldn't process that right now."
         return runCatching {
