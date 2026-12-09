@@ -662,6 +662,23 @@ try {
   assert.deepEqual(morning2.actions, []);
   assert.deepEqual(evening1.actions, ["evening_checkin"]);
 
+  // 24. Async /api/chat?async=true + GET /api/chat/job/:id dynamic completion
+  const asyncAccepted = await fetch(`${baseUrl}/api/chat?async=true`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ prompt: "what is my status", seeScreen: false }),
+  }).then((r) => r.json());
+  assert.equal(asyncAccepted.ok, true);
+  assert.ok(asyncAccepted.jobId?.startsWith("job_"));
+  let jobState = null;
+  for (let i = 0; i < 40; i++) {
+    jobState = await fetch(`${baseUrl}/api/chat/job/${asyncAccepted.jobId}`, { headers }).then((r) => r.json());
+    if (jobState.status !== "running") break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(jobState?.status, "done");
+  assert.ok(jobState?.result?.message?.text);
+
   console.log("ALL JARVIS-HUB INTEGRATION TESTS PASSED");
 } finally {
   child.kill("SIGTERM");

@@ -80,6 +80,14 @@ const PORT = Number(process.env.JARVIS_HUB_PORT || 8787);
 const HUB_TOKEN = getOrCreateHubToken();
 
 const sseClients = new Set();
+const chatJobs = new Map();
+
+function pruneOldChatJobs() {
+  const cutoff = Date.now() - 30 * 60_000;
+  for (const [id, job] of chatJobs.entries()) {
+    if (job.updatedAt < cutoff) chatJobs.delete(id);
+  }
+}
 
 const WHISPER_HALLUCINATIONS = new Set([
   "thank you", "thanks", "thanks for watching", "thank you for watching",
@@ -338,9 +346,32 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && pathname === "/api/chat") {
-      const { prompt, seeScreen = false, chatId = null } = await readJsonBody(req);
+      const { prompt, seeScreen = false, chatId = null, async: asyncBody = false } = await readJsonBody(req);
       if (!prompt || !String(prompt).trim()) {
         return sendJson(res, 400, { error: "prompt is required" });
+      }
+      const isAsync = Boolean(asyncBody) || urlObj.searchParams.get("async") === "true";
+      if (isAsync) {
+        pruneOldChatJobs();
+        const jobId = `job_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+        const job = { id: jobId, status: "running", updatedAt: Date.now(), result: null, error: null };
+        chatJobs.set(jobId, job);
+        void handleUserPrompt(prompt, {
+          seeScreen: Boolean(seeScreen),
+          chatId: chatId ? String(chatId) : null,
+        })
+          .then((result) => {
+            job.status = "done";
+            job.result = result;
+            job.updatedAt = Date.now();
+            broadcast("state", loadState());
+          })
+          .catch((err) => {
+            job.status = "error";
+            job.error = err?.message || "Failed to process prompt";
+            job.updatedAt = Date.now();
+          });
+        return sendJson(res, 202, { ok: true, jobId, status: "running" });
       }
       const result = await handleUserPrompt(prompt, {
         seeScreen: Boolean(seeScreen),
@@ -348,6 +379,21 @@ const server = http.createServer(async (req, res) => {
       });
       broadcast("state", loadState());
       return sendJson(res, 200, result);
+    }
+
+    if (req.method === "GET" && pathname.startsWith("/api/chat/job/")) {
+      const jobId = pathname.slice("/api/chat/job/".length).trim();
+      const job = chatJobs.get(jobId);
+      if (!job) {
+        return sendJson(res, 404, { ok: false, error: "Job not found" });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        jobId: job.id,
+        status: job.status,
+        result: job.result,
+        error: job.error,
+      });
     }
 
     if (req.method === "GET" && pathname === "/api/audio-memory") {

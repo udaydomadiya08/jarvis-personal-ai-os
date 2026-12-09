@@ -2,11 +2,14 @@ package com.jarvis.mobileagent
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import kotlin.coroutines.coroutineContext
 
 /**
  * Shared HTTPS client for communicating with Mac jarvis-hub via Cloudflare Tunnel
@@ -89,21 +92,42 @@ object HubClient {
             put("prompt", prompt)
             put("seeScreen", false)
         }.toString()
-        val resp = request(context, "POST", "/api/chat", body, timeoutMs = 65000)
+        val submitResp = request(context, "POST", "/api/chat?async=true", body, timeoutMs = 10000)
             ?: return "Couldn't reach your Mac hub right now."
-        if (!resp.ok) return "Mac JARVIS couldn't process that right now."
-        return runCatching {
-            val obj = JSONObject(resp.text)
-            val approval = obj.optJSONObject("approval")
-            if (approval != null) {
-                val id = approval.optString("id", "")
-                val summary = approval.optString("summary", "that action")
-                "Queued on your Mac for approval number $id: $summary."
-            } else {
-                obj.optJSONObject("message")?.optString("text", "")?.trim()
-                    ?.ifEmpty { "Sent to your Mac." } ?: "Sent to your Mac."
+        if (!submitResp.ok) return "Mac JARVIS couldn't process that right now."
+
+        val submitJson = runCatching { JSONObject(submitResp.text) }.getOrNull()
+        val jobId = submitJson?.optString("jobId", "").orEmpty()
+        if (jobId.isEmpty()) {
+            return parseChatPayload(submitJson)
+        }
+
+        while (coroutineContext.isActive) {
+            delay(1500L)
+            val pollResp = request(context, "GET", "/api/chat/job/$jobId", null, timeoutMs = 10000) ?: continue
+            if (!pollResp.ok) {
+                if (pollResp.code == 404) return "Mac task expired before completing."
+                continue
             }
-        }.getOrDefault("Sent to your Mac.")
+            val pollJson = runCatching { JSONObject(pollResp.text) }.getOrNull() ?: continue
+            when (pollJson.optString("status", "running")) {
+                "done" -> return parseChatPayload(pollJson.optJSONObject("result"))
+                "error" -> return pollJson.optString("error", "Mac JARVIS hit an error.").ifBlank { "Mac JARVIS hit an error." }
+            }
+        }
+        return "Cancelled."
+    }
+
+    private fun parseChatPayload(obj: JSONObject?): String {
+        if (obj == null) return "Sent to your Mac."
+        val approval = obj.optJSONObject("approval")
+        if (approval != null) {
+            val id = approval.optString("id", "")
+            val summary = approval.optString("summary", "that action")
+            return "Queued on your Mac for approval number $id: $summary."
+        }
+        return obj.optJSONObject("message")?.optString("text", "")?.trim()
+            ?.ifEmpty { "Sent to your Mac." } ?: "Sent to your Mac."
     }
 
     private suspend fun request(
