@@ -136,11 +136,7 @@ class FridayWakeService : Service() {
     private var lastCapturedOutput: String = ""
 
     private val wakeRegex = Regex(
-        "\\b(?:(?:hey|hi|ok|okay|yo|hello|have|a)[\\s,]+(fr[ie]+d+a+y|hriday|frieda|riday|frija)|(fr[ie]+d+a+y|hriday)\\s+(?:hey|wake\\s+up)|(?:hey|hi|ok|okay|yo|hello|a)?[\\s,]*(jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis))\\b",
-        RegexOption.IGNORE_CASE
-    )
-    private val shortWakeRegex = Regex(
-        "\\b(fr[ie]+d+a+y|hriday|frieda|riday|frija|jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis)\\b",
+        "\\b(?:hey|hi|ok|okay|yo|hello|have|a)[\\s,]+(fr[ie]+d+a+y|hriday|frieda|riday|frija|jarv[ieaou]s|jervis|darvis|jarbus|darby|charvis)\\b",
         RegexOption.IGNORE_CASE
     )
     private val sleepRegex = Regex(
@@ -482,7 +478,6 @@ class FridayWakeService : Service() {
                 writeField("language", "en")
                 writeField("temperature", "0")
                 writeField("response_format", "verbose_json")
-                writeField("prompt", "Jarvis, Friday.")
                 out.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"utt.wav\"\r\nContent-Type: audio/wav\r\n\r\n".toByteArray())
                 out.write(wavBytes)
                 out.write("\r\n--$boundary--\r\n".toByteArray())
@@ -938,9 +933,7 @@ class FridayWakeService : Service() {
             return
         }
 
-        val wordCount = lower.split(Regex("\\s+")).filter { it.isNotBlank() }.size
         val wakeMatch = wakeRegex.find(lower)
-            ?: if (wordCount <= 3) shortWakeRegex.find(lower) else null
         if (!isAwake) {
             // Standby: strictly ignore everything until explicit wake phrase ("Hey JARVIS" or "Hey FRIDAY")
             if (wakeMatch != null) {
@@ -951,7 +944,7 @@ class FridayWakeService : Service() {
                 refreshNotification()
                 val trailingGoal = spoken.substring(wakeMatch.range.last + 1).trim(' ', ',', '.', '!')
                 Log.i("FridayWakeService", "Wake heard ($activePersona): $spoken (goal='$trailingGoal')")
-                if (trailingGoal.length >= 3) {
+                if (trailingGoal.length >= 4) {
                     executeVoiceGoal(trailingGoal)
                 } else {
                     speak("Yes, $activePersona listening.")
