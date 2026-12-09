@@ -182,8 +182,14 @@ class FridayWakeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        val fgOk = runCatching {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        }.isSuccess
+        if (!fgOk) {
+            stopSelf()
+            return
+        }
         isRunning = true
-        startForeground(NOTIFICATION_ID, buildNotification())
         runCatching {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FRIDAY::WakeServiceLock").apply {

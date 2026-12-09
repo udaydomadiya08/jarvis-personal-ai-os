@@ -90,8 +90,14 @@ class AmbientAudioService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        val fgOk = runCatching {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        }.isSuccess
+        if (!fgOk) {
+            stopSelf()
+            return
+        }
         isRunning = true
-        startForeground(NOTIFICATION_ID, buildNotification())
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
