@@ -1038,6 +1038,17 @@ class FridayWakeService : Service() {
                     return@launch
                 }
 
+                // JARVIS persona controls Mac (jarvis-hub) unless user explicitly asks for phone control
+                val forcePhone = Regex("\\b(on\\s+my\\s+phone|this\\s+phone|on\\s+mobile)\\b", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(goal)
+                if (activePersona.equals("JARVIS", ignoreCase = true) && !forcePhone) {
+                    val macReply = HubClient.askMacHub(applicationContext, goal)
+                    sessionTurns.add("User (Mac): $goal -> $macReply")
+                    if (sessionTurns.size > 10) sessionTurns.removeAt(0)
+                    speak(sanitizeSpeechSummary(macReply, macReply))
+                    return@launch
+                }
+
                 // Pure voice Q&A answers directly over TTS even when screen is OFF or locked
                 if (!needsUi) {
                     val replyRes = LlmClient.answerVoiceQuery(goal, config, sessionContext, persona = activePersona)
