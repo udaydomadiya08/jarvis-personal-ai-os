@@ -978,7 +978,8 @@ class FridayWakeService : Service() {
         }
 
         val clean = wakeRegex.replace(spoken, "").trim(' ', ',', '.', '!')
-        if (clean.length >= 3) {
+        val fillerOnly = setOf("and", "so", "uh", "um", "well", "but", "like", "hmm", "hm", "ah", "er", "or", "the", "a", "an")
+        if (clean.length >= 3 && clean.lowercase(Locale.US) !in fillerOnly) {
             executeVoiceGoal(clean)
         }
     }

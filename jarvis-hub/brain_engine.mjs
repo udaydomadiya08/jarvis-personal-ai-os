@@ -107,6 +107,26 @@ function parseJsonResponse(rawText) {
   return null;
 }
 
+function sanitizeNaturalReply(rawText, fallback = "Sorry, I didn't catch that. Could you say that again?") {
+  const cleaned = String(rawText || "")
+    .replace(/```(?:json)?\s*([\s\S]*?)```/gi, "$1")
+    .trim();
+  if (!cleaned) return fallback;
+  const parsed = parseJsonResponse(cleaned);
+  const extracted =
+    parsed?.reply || parsed?.message || parsed?.summary || parsed?.text || "";
+  if (typeof extracted === "string" && extracted.trim()) {
+    return extracted.trim();
+  }
+  // Never speak or return raw/truncated JSON objects to the user
+  if (/^\s*[{[]/.test(cleaned) || /"done"\s*:|"needs_approval"\s*:|"tool"\s*:/i.test(cleaned)) {
+    const partialReply = cleaned.match(/"(?:reply|message|summary|text)"\s*:\s*"([^"\n]{3,})/i);
+    if (partialReply?.[1]) return partialReply[1].trim();
+    return fallback;
+  }
+  return cleaned;
+}
+
 function buildSystemAndTurnPrompt({
   prompt,
   profile,
@@ -716,7 +736,7 @@ export async function runAgentBrain({
     if (!plan) {
       return {
         ok: true,
-        reply: ai.content.trim(),
+        reply: sanitizeNaturalReply(ai.content),
         model: `${lastModel}${usedVisionAnywhere ? "+vision" : ""}`,
         executed: stepHistory,
         sawPixels: usedVisionAnywhere,
@@ -817,7 +837,7 @@ export async function runAgentBrain({
 
     return {
       ok: true,
-      reply: plan.reply || ai.content.trim(),
+      reply: plan.reply || sanitizeNaturalReply(ai.content, "Done."),
       model: `${lastModel}${usedVisionAnywhere ? "+vision" : ""}`,
       executed: stepHistory,
       sawPixels: usedVisionAnywhere,
