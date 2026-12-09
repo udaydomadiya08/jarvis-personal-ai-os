@@ -57,17 +57,17 @@ export async function processTelegramUpdate(update, { ownerChatId, replyFn }) {
 
   if (lower === "/start" || lower === "/help") {
     replyText = [
-      "Jarvis Telegram Control Ready:",
+      "Sunday Telegram Control Ready:",
       "/suggest — Full menu of things you can ask & copy-paste examples",
       "/briefing — Morning briefing + deadlines",
       "/tasks — Open WhatsApp/Gmail deadlines",
       "/lock — Lock Mac screen now",
       "/approve <id> or /reject <id>",
-      "Or type any normal request to delegate to Jarvis.",
+      "Or type any normal request to delegate to Sunday.",
     ].join("\n");
   } else if (lower === "/suggest" || lower === "suggest" || lower === "suggestions") {
     replyText = [
-      "Jarvis Feature Suggestions (just copy/type any of these):",
+      "Sunday Feature Suggestions (just copy/type any of these):",
       "",
       "1. Deadlines & Comms:",
       "• /tasks — Open WhatsApp & Gmail deadlines",

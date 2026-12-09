@@ -236,7 +236,7 @@ async function callGeminiProvider(apiKey, promptText, imageBase64) {
           contents: [{ role: "user", parts }],
           generationConfig: {
             temperature: 0.2,
-            maxOutputTokens: 700,
+            maxOutputTokens: 2048,
             responseMimeType: "application/json",
           },
         }),
