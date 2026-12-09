@@ -18,6 +18,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -149,6 +150,8 @@ class FridayWakeService : Service() {
     )
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private val isTranscribing = java.util.concurrent.atomic.AtomicBoolean(false)
     private var pendingGoalAfterUnlock: String? = null
     @Volatile
     private var lastAwakeInteractionAt: Long = 0L
@@ -159,7 +162,9 @@ class FridayWakeService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    Log.i("FridayWakeService", "Screen OFF — keeping CPU wake lock")
+                    Log.i("FridayWakeService", "Screen OFF — keeping CPU & Wi-Fi wake locks")
+                    runCatching { if (wakeLock?.isHeld == false) wakeLock?.acquire() }
+                    runCatching { if (wifiLock?.isHeld == false) wifiLock?.acquire() }
                     if (!usingAudioRecordVad && !isExecutingCommand && !isSpeakingTts) {
                         scheduleRestart(900L)
                     }
@@ -189,6 +194,19 @@ class FridayWakeService : Service() {
         runCatching {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FRIDAY::WakeServiceLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+        runCatching {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "FRIDAY::WifiWakeLock").apply {
                 setReferenceCounted(false)
                 acquire()
             }
@@ -285,142 +303,178 @@ class FridayWakeService : Service() {
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
 
-        val recorder = runCatching {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 4
-            ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-        }.getOrNull() ?: runCatching {
-            AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 4
-            ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-        }.getOrNull()
-
-        if (recorder == null) {
-            Log.w("FridayWakeService", "AudioRecord init failed — falling back to SpeechRecognizer")
-            startSpeechRecognizerFallback()
-            return
-        }
-
         val frameSize = 1024 // ~64ms @ 16kHz
         val frame = ShortArray(frameSize)
         val preRollCap = 10400 // 0.65s pre-roll so "Hey..." / "Bye..." is never clipped
         val preRoll = ShortArray(preRollCap)
-        var preRollLen = 0
         val speechCap = sampleRate * 9 // max 9s utterance
         val speechBuf = ShortArray(speechCap)
-        var speechLen = 0
 
-        var capturing = false
-        var noiseFloor = 160.0
-        var speechStartAt = 0L
-        var lastSpeechAt = 0L
-        var voicedFrames = 0
+        var initFailures = 0
+        while (scope.isActive && !destroyed && isEnabled(this@FridayWakeService)) {
+            val recorder = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 4
+                ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+            }.getOrNull() ?: runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 4
+                ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+            }.getOrNull()
 
-        Log.i("FridayWakeService", "Continuous AudioRecord VAD started (zero-gap mode)")
-        try {
-            recorder.startRecording()
-            while (scope.isActive && !destroyed && isEnabled(this@FridayWakeService)) {
-                val read = recorder.read(frame, 0, frameSize)
-                if (read <= 0) {
-                    delay(30L)
-                    continue
+            if (recorder == null) {
+                initFailures++
+                if (initFailures >= 3) {
+                    Log.w("FridayWakeService", "AudioRecord init failed 3x — falling back to SpeechRecognizer")
+                    startSpeechRecognizerFallback()
+                    return
                 }
-                val now = System.currentTimeMillis()
-                if (isSpeakingTts || tts?.isSpeaking == true || activeMediaPlayer?.isPlaying == true ||
-                    (isExecutingCommand && pendingApprovalDeferred == null) ||
-                    (now - lastTtsEndedAt < 850L)
-                ) {
-                    capturing = false
-                    preRollLen = 0
-                    speechLen = 0
-                    continue
-                }
+                delay(800L)
+                continue
+            }
+            initFailures = 0
 
-                var sumSq = 0.0
-                for (i in 0 until read) {
-                    val v = frame[i].toDouble()
-                    sumSq += v * v
-                }
-                val rms = sqrt(sumSq / read)
-                val threshold = max(250.0, min(1100.0, noiseFloor * 2.4))
+            var preRollLen = 0
+            var speechLen = 0
+            var capturing = false
+            var noiseFloor = 160.0
+            var speechStartAt = 0L
+            var lastSpeechAt = 0L
+            var voicedFrames = 0
+            var consecutiveReadErrors = 0
+            var consecutiveZeroFrames = 0
 
-                if (!capturing) {
-                    if (read >= preRollCap) {
-                        System.arraycopy(frame, read - preRollCap, preRoll, 0, preRollCap)
-                        preRollLen = preRollCap
-                    } else {
-                        val overflow = (preRollLen + read) - preRollCap
-                        if (overflow > 0 && preRollLen > overflow) {
-                            System.arraycopy(preRoll, overflow, preRoll, 0, preRollLen - overflow)
-                            preRollLen -= overflow
-                        } else if (overflow > 0) {
-                            preRollLen = 0
+            Log.i("FridayWakeService", "Continuous AudioRecord VAD started (zero-gap mode)")
+            try {
+                recorder.startRecording()
+                while (scope.isActive && !destroyed && isEnabled(this@FridayWakeService)) {
+                    val read = recorder.read(frame, 0, frameSize)
+                    if (read <= 0) {
+                        consecutiveReadErrors++
+                        if (consecutiveReadErrors >= 25) {
+                            Log.w("FridayWakeService", "AudioRecord read error x$consecutiveReadErrors — recreating")
+                            break
                         }
-                        System.arraycopy(frame, 0, preRoll, preRollLen, read)
-                        preRollLen += read
+                        delay(30L)
+                        continue
                     }
-
-                    if (rms > threshold) {
-                        capturing = true
-                        voicedFrames = 1
-                        speechStartAt = now
-                        lastSpeechAt = now
-                        speechLen = min(preRollLen, speechCap)
-                        if (speechLen > 0) System.arraycopy(preRoll, 0, speechBuf, 0, speechLen)
+                    consecutiveReadErrors = 0
+                    val now = System.currentTimeMillis()
+                    if (isSpeakingTts || tts?.isSpeaking == true || activeMediaPlayer?.isPlaying == true ||
+                        (isExecutingCommand && pendingApprovalDeferred == null) ||
+                        (now - lastTtsEndedAt < 850L)
+                    ) {
+                        capturing = false
                         preRollLen = 0
-                        val copyLen = min(read, speechCap - speechLen)
-                        if (copyLen > 0) {
-                            System.arraycopy(frame, 0, speechBuf, speechLen, copyLen)
-                            speechLen += copyLen
+                        speechLen = 0
+                        consecutiveZeroFrames = 0
+                        continue
+                    }
+
+                    var sumSq = 0.0
+                    for (i in 0 until read) {
+                        val v = frame[i].toDouble()
+                        sumSq += v * v
+                    }
+                    val rms = sqrt(sumSq / read)
+                    if (rms < 0.01) {
+                        consecutiveZeroFrames++
+                        if (consecutiveZeroFrames >= 60) {
+                            Log.w("FridayWakeService", "AudioRecord silenced (0 RMS x60) — recreating")
+                            break
                         }
                     } else {
-                        noiseFloor = (noiseFloor * 0.96) + (rms * 0.04)
+                        consecutiveZeroFrames = 0
                     }
-                    continue
-                }
+                    val threshold = max(250.0, min(1100.0, noiseFloor * 2.4))
 
-                val copyLen = min(read, speechCap - speechLen)
-                if (copyLen > 0) {
-                    System.arraycopy(frame, 0, speechBuf, speechLen, copyLen)
-                    speechLen += copyLen
-                }
-                if (rms > threshold) {
-                    lastSpeechAt = now
-                    voicedFrames += 1
-                }
+                    if (!capturing) {
+                        if (read >= preRollCap) {
+                            System.arraycopy(frame, read - preRollCap, preRoll, 0, preRollCap)
+                            preRollLen = preRollCap
+                        } else {
+                            val overflow = (preRollLen + read) - preRollCap
+                            if (overflow > 0 && preRollLen > overflow) {
+                                System.arraycopy(preRoll, overflow, preRoll, 0, preRollLen - overflow)
+                                preRollLen -= overflow
+                            } else if (overflow > 0) {
+                                preRollLen = 0
+                            }
+                            System.arraycopy(frame, 0, preRoll, preRollLen, read)
+                            preRollLen += read
+                        }
 
-                if (now - lastSpeechAt >= 700L || now - speechStartAt >= 8500L || speechLen >= speechCap) {
-                    val totalSamples = speechLen
-                    val frames = voicedFrames
-                    speechLen = 0
-                    voicedFrames = 0
-                    capturing = false
-                    if (totalSamples >= 6400 && frames >= 4) { // >= 0.40s & >= 4 voiced frames
-                        val wavBytes = encodeWavPcm16(speechBuf, totalSamples, sampleRate)
-                        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                        val groqKey = prefs.getString("groq_key", "")?.trim().orEmpty()
-                        if (groqKey.isNotEmpty()) {
-                            val transcript = transcribeWavWithGroq(wavBytes, groqKey)
-                            if (!transcript.isNullOrBlank()) {
-                                withContext(Dispatchers.Main) {
-                                    handleRecognizedUtterance(transcript)
+                        if (rms > threshold) {
+                            capturing = true
+                            voicedFrames = 1
+                            speechStartAt = now
+                            lastSpeechAt = now
+                            speechLen = min(preRollLen, speechCap)
+                            if (speechLen > 0) System.arraycopy(preRoll, 0, speechBuf, 0, speechLen)
+                            preRollLen = 0
+                            val copyLen = min(read, speechCap - speechLen)
+                            if (copyLen > 0) {
+                                System.arraycopy(frame, 0, speechBuf, speechLen, copyLen)
+                                speechLen += copyLen
+                            }
+                        } else {
+                            noiseFloor = (noiseFloor * 0.96) + (rms * 0.04)
+                        }
+                        continue
+                    }
+
+                    val copyLen = min(read, speechCap - speechLen)
+                    if (copyLen > 0) {
+                        System.arraycopy(frame, 0, speechBuf, speechLen, copyLen)
+                        speechLen += copyLen
+                    }
+                    if (rms > threshold) {
+                        lastSpeechAt = now
+                        voicedFrames += 1
+                    }
+
+                    if (now - lastSpeechAt >= 700L || now - speechStartAt >= 8500L || speechLen >= speechCap) {
+                        val totalSamples = speechLen
+                        val frames = voicedFrames
+                        speechLen = 0
+                        voicedFrames = 0
+                        capturing = false
+                        if (totalSamples >= 6400 && frames >= 4) { // >= 0.40s & >= 4 voiced frames
+                            val wavBytes = encodeWavPcm16(speechBuf, totalSamples, sampleRate)
+                            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                            val groqKey = prefs.getString("groq_key", "")?.trim().orEmpty()
+                            if (groqKey.isNotEmpty() && isTranscribing.compareAndSet(false, true)) {
+                                scope.launch(Dispatchers.IO) {
+                                    try {
+                                        val transcript = transcribeWavWithGroq(wavBytes, groqKey)
+                                        if (!transcript.isNullOrBlank()) {
+                                            withContext(Dispatchers.Main) {
+                                                handleRecognizedUtterance(transcript)
+                                            }
+                                        }
+                                    } finally {
+                                        isTranscribing.set(false)
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            } finally {
+                runCatching { recorder.stop() }
+                runCatching { recorder.release() }
             }
-        } finally {
-            runCatching { recorder.stop() }
-            runCatching { recorder.release() }
+            if (!destroyed && isEnabled(this@FridayWakeService)) {
+                delay(350L)
+            }
         }
     }
 
@@ -548,6 +602,10 @@ class FridayWakeService : Service() {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }
         wakeLock = null
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
         mainHandler.post {
             runCatching { recognizer?.destroy() }
             recognizer = null
@@ -1101,7 +1159,7 @@ class FridayWakeService : Service() {
                 wakeStatusText = if (isAwake) {
                     "$activePersona AWAKE (say \"Bye $activePersona\" to sleep)"
                 } else {
-                    "Sleeping (say \"Hey JARVIS\" or \"Hey FRIDAY\")"
+                    "Sleeping (say \"Hey SUNDAY\" or \"Hey FRIDAY\")"
                 }
                 scheduleRestart(if (isSpeakingTts) 1200L else 800L)
             }
