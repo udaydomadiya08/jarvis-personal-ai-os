@@ -586,21 +586,12 @@ class FridayWakeService : Service() {
         val useMale = persona.equals("JARVIS", ignoreCase = true)
         val voiceName = if (useMale) "am_fenrir" else "af_bella"
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val hubUrl = prefs.getString("hub_url", "")?.trim()?.trimEnd('/').orEmpty()
+        val hubUrl = prefs.getString("hub_url", "")?.trim().orEmpty()
         val hubGistUrl = prefs.getString("hub_gist_url", "")?.trim().orEmpty()
         val hubToken = prefs.getString("hub_token", "")?.trim().orEmpty()
         if ((hubUrl.startsWith("https://") || hubGistUrl.startsWith("https://")) && hubToken.isNotEmpty()) {
             scope.launch(Dispatchers.IO) {
-                var wav = if (hubUrl.startsWith("https://")) {
-                    fetchKokoroWav(hubUrl, hubToken, text, voice = voiceName)
-                } else null
-                if ((wav == null || wav.isEmpty()) && hubGistUrl.startsWith("https://")) {
-                    val freshUrl = resolveTunnelFromGist(hubGistUrl)
-                    if (!freshUrl.isNullOrBlank() && freshUrl != hubUrl) {
-                        prefs.edit().putString("hub_url", freshUrl).apply()
-                        wav = fetchKokoroWav(freshUrl, hubToken, text, voice = voiceName)
-                    }
-                }
+                val wav = HubClient.fetchKokoroWav(this@FridayWakeService, text, voice = voiceName)
                 withContext(Dispatchers.Main) {
                     if (gen != speechGeneration || (!allowWhileSleeping && !isAwake)) {
                         isSpeakingTts = false
@@ -616,40 +607,6 @@ class FridayWakeService : Service() {
             return
         }
         speakWithAndroidTts(text, male = useMale, allowWhileSleeping = allowWhileSleeping)
-    }
-
-    private fun resolveTunnelFromGist(gistUrl: String): String? {
-        return runCatching {
-            val conn = (URL(gistUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 3000
-                readTimeout = 4000
-            }
-            if (conn.responseCode !in 200..299) return@runCatching null
-            val body = conn.inputStream.bufferedReader().use { it.readText() }.trim()
-            if (body.startsWith("https://")) body.trimEnd('/') else null
-        }.getOrNull()
-    }
-
-    private fun fetchKokoroWav(hubUrl: String, hubToken: String, text: String, voice: String): ByteArray? {
-        return runCatching {
-            val conn = (URL("$hubUrl/api/tts").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 3500
-                readTimeout = 5000
-                doOutput = true
-                setRequestProperty("Authorization", "Bearer $hubToken")
-                setRequestProperty("Content-Type", "application/json")
-            }
-            val body = JSONObject().apply {
-                put("text", text.take(500))
-                put("voice", voice)
-                put("speed", 1.0)
-            }.toString()
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) return@runCatching null
-            conn.inputStream.use { it.readBytes() }
-        }.getOrNull()
     }
 
     private fun playWavBytes(
@@ -1065,6 +1022,15 @@ class FridayWakeService : Service() {
                         appendLine(lastCapturedOutput.take(1500))
                     }
                 }.trim()
+
+                // Direct phone utilities (flashlight/timer/alarm) & Mac Second Brain bridge (screen-off capable)
+                val quickOutcome = QuickTools.tryHandle(applicationContext, goal, sessionContext)
+                if (quickOutcome is QuickTools.Outcome.Handled) {
+                    sessionTurns.add("User: $goal -> ${quickOutcome.reply}")
+                    if (sessionTurns.size > 10) sessionTurns.removeAt(0)
+                    speak(sanitizeSpeechSummary(quickOutcome.reply, quickOutcome.reply))
+                    return@launch
+                }
 
                 // Pure voice Q&A answers directly over TTS even when screen is OFF or locked
                 if (!needsUi) {
