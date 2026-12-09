@@ -99,16 +99,17 @@ function parseAiJson(raw) {
 async function classifyWithAi(snippets) {
   if (!snippets.length) return [];
   const prompt = [
-    "You are Jarvis Task & Deadline Intelligence for Uday.",
+    "You are Sunday Task & Deadline Intelligence for Uday.",
     "Analyze these recent WhatsApp (Personal DM vs Group) and Gmail snippets.",
-    "Extract ONLY real actionable tasks, assignments, submissions, exams, or requests Uday needs to do.",
-    "Ignore casual chat, jokes, greetings, spam, and promotional emails.",
+    "Extract ONLY real actionable tasks, assignments, submissions, exams, or direct requests that UDAY personally needs to do.",
+    "Ignore casual chat, jokes, greetings, spam, promotional emails, and other people's own problems.",
     "Return ONLY valid JSON: {\"items\":[{\"sourceIndex\":0,\"task\":\"short clear task\",\"deadline\":\"e.g. Friday 5 PM or unspecified\",\"dueAt\":\"ISO-8601 timestamp or null\",\"isPast\":false,\"urgency\":\"high|medium|low\",\"category\":\"assignment|task|meeting|reply\"}]}",
     "CRITICAL RULES:",
     "1. Always resolve relative dates ('today', 'tonight', 'tomorrow') relative to each snippet's [sent: ...] timestamp, NOT Current local date/time. If already past Current local date/time, set isPast: true.",
     "2. NEVER mix times, subjects, or details from one message into another. Each timestamped line may be a separate topic.",
     "3. PRESERVE CONDITIONS & AUDIENCE: If a message says 'for those who missed', 'absent students', 'Batch A', or 'optional', include that exact condition in the task (e.g. 'If you missed DVS test: scheduled at 12:30 PM').",
     "4. Keep exact time ranges (e.g. '3:50 PM - 6:00 PM').",
+    "5. SPEAKER & PERSPECTIVE (CRITICAL): Incoming messages are written BY the sender/group, NOT by Uday. If someone describes their own problem (e.g. 'game is not opening on my laptop', 'my phone broke', 'I got an error'), that is THEIR device/problem, NOT Uday's. Do NOT extract it as Uday's task unless they explicitly ask Uday to help/reply/fix it — and even then, always name the sender and say 'their laptop/device', NEVER claim it is Uday's laptop or Uday's task.",
     `Current local date/time: ${new Date().toISOString()}`,
     "",
     "Snippets:",
@@ -133,7 +134,7 @@ async function classifyWithAi(snippets) {
         kind: "openai",
         url: "https://api.groq.com/openai/v1/chat/completions",
         key: keys.groq,
-        model: "openai/gpt-oss-120b",
+        model: "llama-3.3-70b-versatile",
       });
     }
     if (keys.openrouter) {
@@ -152,12 +153,14 @@ async function classifyWithAi(snippets) {
         model: "jarvis-free",
       });
     }
-    endpoints.push({
-      kind: "openai",
-      url: "http://127.0.0.1:11434/v1/chat/completions",
-      key: "ollama",
-      model: process.env.JARVIS_OLLAMA_MODEL || "qwen2.5:1.5b",
-    });
+    if (process.env.JARVIS_OLLAMA_MODEL) {
+      endpoints.push({
+        kind: "openai",
+        url: "http://127.0.0.1:11434/v1/chat/completions",
+        key: "ollama",
+        model: process.env.JARVIS_OLLAMA_MODEL,
+      });
+    }
   }
 
   for (const ep of endpoints) {
@@ -165,7 +168,7 @@ async function classifyWithAi(snippets) {
       let content = "";
       if (ep.kind === "gemini") {
         let contentText = "";
-        for (const gModel of ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-flash-latest", "gemini-3.1-flash-lite"]) {
+        for (const gModel of ["gemini-flash-latest", "gemini-3-flash-preview", "gemini-2.5-flash"]) {
           const resp = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${gModel}:generateContent?key=${encodeURIComponent(
               ep.key
@@ -175,7 +178,11 @@ async function classifyWithAi(snippets) {
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 contents: [{ parts: [{ text: prompt }] }],
-                generationConfig: { temperature: 0.1, responseMimeType: "application/json" },
+                generationConfig: {
+                  temperature: 0.1,
+                  maxOutputTokens: 2048,
+                  responseMimeType: "application/json",
+                },
               }),
               signal: AbortSignal.timeout(15_000),
             }
@@ -198,7 +205,7 @@ async function classifyWithAi(snippets) {
             model: ep.model,
             messages: [{ role: "user", content: prompt }],
             temperature: 0.1,
-            max_tokens: 500,
+            max_tokens: 1500,
           }),
           signal: AbortSignal.timeout(15_000),
         });
