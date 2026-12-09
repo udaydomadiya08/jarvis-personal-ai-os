@@ -15,7 +15,29 @@ android {
         versionName = "1.0.0"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val envPath = System.getenv("ANDROID_KEYSTORE_PATH")
+                ?: "${System.getProperty("user.home")}/.jarvis/android-debug.keystore"
+            val envPass = System.getenv("ANDROID_KEYSTORE_PASS")
+                ?: runCatching {
+                    java.io.File("${System.getProperty("user.home")}/.jarvis/android-keystore-pass")
+                        .takeIf { it.exists() }?.readText()?.trim()
+                }.getOrNull()
+            val ksFile = file(envPath)
+            if (ksFile.exists() && !envPass.isNullOrBlank()) {
+                storeFile = ksFile
+                storePassword = envPass
+                keyAlias = "androiddebugkey"
+                keyPassword = envPass
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

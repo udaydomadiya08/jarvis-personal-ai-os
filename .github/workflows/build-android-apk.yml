@@ -27,9 +27,24 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Decode Persistent Debug Keystore
+        if: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/jarvis-debug.keystore"
+          chmod 600 "$RUNNER_TEMP/jarvis-debug.keystore"
+
       - name: Build Debug APK
         working-directory: mobile/android-agent
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/jarvis-debug.keystore
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
         run: gradle assembleDebug --no-daemon
+
+      - name: Cleanup Keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/jarvis-debug.keystore"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
