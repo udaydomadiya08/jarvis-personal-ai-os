@@ -1,7 +1,7 @@
 const DEFAULT_GIST_ID = "";
 
 const SUGGEST_TEXT = [
-  "Jarvis 24/7 Cloud Suggestions:",
+  "Sunday 24/7 Cloud Suggestions:",
   "• /status — Check if MacBook Hub is online or asleep",
   "• /tasks — Open WhatsApp & Gmail deadlines (when Mac online)",
   "• /briefing — Morning briefing now",
@@ -158,6 +158,27 @@ async function sendTelegram(chatId, text, env) {
   }).catch(() => {});
 }
 
+function decodeBase64Utf8(b64) {
+  const bin = atob(String(b64 || "").replace(/\s+/g, ""));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+function encodeBase64Utf8(str) {
+  const bytes = new TextEncoder().encode(String(str || ""));
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function cleanMojibake(str) {
+  return String(str || "")
+    .replace(/^(?:[ÃÂð][\x80-\xFF\s]*)+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 async function appendCloudDeadlineToVault(env, { chatType, senderOrGroup, task }) {
   if (!env.GITHUB_TOKEN || !env.GITHUB_VAULT_REPO || !task) return;
   try {
@@ -175,13 +196,13 @@ async function appendCloudDeadlineToVault(env, { chatType, senderOrGroup, task }
       const meta = await getResp.json();
       sha = meta.sha;
       if (meta.content) {
-        const decoded = atob(meta.content.replace(/\s+/g, ""));
+        const decoded = decodeBase64Utf8(meta.content);
         const parsed = JSON.parse(decoded);
         if (Array.isArray(parsed?.tasks)) store = parsed;
       }
     }
-    const cleanTask = String(task).replace(/\s+/g, " ").slice(0, 180);
-    if (store.tasks.some((t) => t.task === cleanTask && t.status === "open")) return;
+    const cleanTask = cleanMojibake(task).slice(0, 180);
+    if (!cleanTask || store.tasks.some((t) => cleanMojibake(t.task) === cleanTask && t.status === "open")) return;
     store.tasks.unshift({
       id: `cloud_${Date.now().toString(36)}`,
       chatType,
@@ -192,7 +213,7 @@ async function appendCloudDeadlineToVault(env, { chatType, senderOrGroup, task }
       createdAt: new Date().toISOString(),
     });
     store.tasks = store.tasks.slice(0, 80);
-    const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(store, null, 2))));
+    const encoded = encodeBase64Utf8(JSON.stringify(store, null, 2));
     await fetch(apiUrl, {
       method: "PUT",
       headers,
@@ -223,7 +244,10 @@ async function fetchCloudDeadlines(env) {
     if (!resp.ok) return [];
     const data = await resp.json();
     const list = Array.isArray(data?.tasks) ? data.tasks : [];
-    return list.filter((t) => t.status === "open").slice(0, 8);
+    return list
+      .filter((t) => t.status === "open")
+      .slice(0, 8)
+      .map((t) => ({ ...t, task: cleanMojibake(t.task) }));
   } catch {
     return [];
   }
@@ -232,12 +256,12 @@ async function fetchCloudDeadlines(env) {
 async function buildCloudBriefingText(env) {
   const openTasks = await fetchCloudDeadlines(env);
   if (openTasks.length === 0) {
-    return "☁️ (Mac asleep) Jarvis Cloud Briefing:\nNo open WhatsApp/Gmail deadlines synced in your vault right now.";
+    return "☁️ (Mac asleep) Sunday Cloud Briefing:\nNo open WhatsApp/Gmail deadlines synced in your vault right now.";
   }
   const lines = openTasks.map(
     (t) => `• [${t.senderOrGroup || t.chatType}] ${t.task} (due: ${t.deadline || "unspecified"})`
   );
-  return `☁️ (Mac asleep) Jarvis Cloud Briefing — ${openTasks.length} open deadline(s):\n${lines.join("\n")}`;
+  return `☁️ (Mac asleep) Sunday Cloud Briefing — ${openTasks.length} open deadline(s):\n${lines.join("\n")}`;
 }
 
 async function processMessage(msg, env) {
@@ -282,7 +306,7 @@ async function processMessage(msg, env) {
     return sendTelegram(chatId, cloudBrief, env);
   }
   const cloudReply = await askGeminiCloud(
-    `You are Jarvis, Uday's 24/7 Cloud AI assistant (MacBook is currently asleep/offline). Answer concisely:\n\n${text}`,
+    `You are Sunday, Uday's 24/7 Cloud AI assistant (MacBook is currently asleep/offline). Answer concisely:\n\n${text}`,
     env
   );
   return sendTelegram(
@@ -328,7 +352,7 @@ export default {
         ctx.waitUntil(
           (async () => {
             const label = acct === "udaydomadiya08@gmail.com" ? "Personal Gmail" : "Nirma Email";
-            const prompt = `Analyze this ${label} (${acct || "22bcm062@nirmauni.ac.in"}).\nFrom: ${email.sender || "Unknown"}\nSubject: ${email.subject || ""}\nBody: ${String(email.snippet || "").slice(0, 800)}\nDate: ${email.date || ""}\n\nIf this has an assignment, exam, deadline, form, or important action, reply in 2 crisp lines starting with "🎓 Email Alert:" including the deadline. If it is spam/newsletter/trivial, reply ONLY "SKIP".`;
+            const prompt = `Analyze this ${label} (${acct || "22bcm062@nirmauni.ac.in"}).\nFrom: ${email.sender || "Unknown"}\nSubject: ${email.subject || ""}\nBody: ${String(email.snippet || "").slice(0, 800)}\nDate: ${email.date || ""}\n\nExtract ONLY real university/academic/work deadlines, assignments, exams, forms, or direct personal requests for Uday. SKIP promotional/marketing emails (IPO offers, webinars, newsletters), automated security/password alerts, and spam. Reply in 2 crisp lines starting with "Email Alert:" (no mojibake/broken characters) including the exact deadline, OR reply ONLY "SKIP".`;
             let verdict = await askGeminiCloud(prompt, env);
             if (!verdict) {
               const combined = `${email.subject || ""} ${email.snippet || ""}`;
