@@ -87,6 +87,20 @@ object HubClient {
         return "You have $count open tasks. ${parts.joinToString("; ")}."
     }
 
+    suspend fun getLiveWebSocketUrl(context: Context): String? = withContext(Dispatchers.IO) {
+        val statusResp = request(context, "GET", "/api/live/status", null, timeoutMs = 4000) ?: return@withContext null
+        if (!statusResp.ok) return@withContext null
+        val ok = runCatching { JSONObject(statusResp.text).optBoolean("available", false) }.getOrDefault(false)
+        if (!ok) return@withContext null
+
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val hubUrl = prefs.getString("hub_url", "")?.trim()?.trimEnd('/').orEmpty()
+        val hubToken = prefs.getString("hub_token", "")?.trim().orEmpty()
+        if (!hubUrl.startsWith("https://") || hubToken.isEmpty()) return@withContext null
+        val wsBase = "wss://" + hubUrl.removePrefix("https://")
+        "$wsBase/ws/live?token=${URLEncoder.encode(hubToken, "UTF-8")}"
+    }
+
     suspend fun askMacHub(context: Context, prompt: String): String {
         val body = JSONObject().apply {
             put("prompt", prompt)

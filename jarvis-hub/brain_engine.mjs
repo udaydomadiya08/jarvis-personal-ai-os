@@ -28,6 +28,13 @@ import {
   writeAssignmentDeliverable,
 } from "./assignment_tools.mjs";
 import { attachFileToChromeAi, runBrowserAction } from "./browser_agent.mjs";
+import { drawScreenOverlay } from "./screen_overlay.mjs";
+import {
+  buildSkillsIndexText,
+  deleteSkill,
+  listSkills,
+  saveSkill,
+} from "../second-brain/skills.mjs";
 import {
   gmailInbox,
   gmailInboxAll,
@@ -132,6 +139,7 @@ function buildSystemAndTurnPrompt({
   profile,
   screenCtx,
   memoryContext,
+  skillsIndex,
   recentChat,
   stepHistory,
   hasImage,
@@ -152,6 +160,7 @@ function buildSystemAndTurnPrompt({
       ? `Recent conversation (for follow-up context):\n${recentChat}`
       : "",
     memoryContext ? `Obsidian Second Brain context:\n${memoryContext}` : "",
+    skillsIndex ? `Learned Skills (~/JarvisVault/50-Skills):\n${skillsIndex}` : "",
     stepHistory.length > 0
       ? `Actions already taken in this turn:\n${JSON.stringify(stepHistory, null, 2)}`
       : "",
@@ -162,7 +171,7 @@ function buildSystemAndTurnPrompt({
     '  "needs_approval": false,',
     '  "approval_type": "whatsapp_send | email_send | destructive | external_action",',
     '  "tool": {',
-    '    "name": "comms_triage | comms_draft | task_radar | agent_delegate | overnight_queue | creative_studio | attach_to_ai | import_knowledge | browser | find_files | read_document | write_deliverable | mac_power | open_url | open_app | chrome_action | screen_input | shell_read | save_note | search_vault | scan_laptop | volume | none",',
+    '    "name": "comms_triage | comms_draft | task_radar | agent_delegate | overnight_queue | creative_studio | attach_to_ai | import_knowledge | browser | find_files | read_document | write_deliverable | mac_power | open_url | open_app | chrome_action | screen_input | screen_draw | shell_read | save_note | search_vault | save_skill | list_skills | delete_skill | scan_laptop | volume | none",',
     '    "args": {}',
     "  },",
     '  "reply": "Concise, natural spoken response to Uday (1-2 sentences)"',
@@ -180,9 +189,13 @@ function buildSystemAndTurnPrompt({
     '- open_app: {"app": "Google Chrome | Spotify | Notes | ..."}',
     '- chrome_action: {"action": "list_tabs | new_tab | focus_tab | close_tab | back | forward | refresh | play_pause", "url": "...", "match": "..."}',
     '- screen_input: {"type": "click | double | right | move | scroll | key | special", "normX": 0.5, "normY": 0.5, "deltaY": 3, "text": "...", "specialKey": "Return|Space|Escape|BackSpace|Tab|Spotlight|MissionControl|ToggleDock|CmdA|CmdC|CmdV|CmdW"}',
+    '- screen_draw: {"type": "ring|box|arrow", "x": 0.5, "y": 0.5, "w": 0.15, "h": 0.08, "x2": 0.6, "y2": 0.6, "radius": 46, "label": "Click here", "color": "cyan|green|amber|red", "durationMs": 4500} — Draw a glowing ring, box, or arrow on Uday\'s Mac screen to point out UI elements or explain visually.',
     '- shell_read: {"bin": "mdfind|ls|df|pmset|uptime|sw_vers|ps", "args": [...]} — Read-only system/file inspection.',
     '- save_note: {"title": "...", "body": "..."} — Save into Obsidian Second Brain.',
     '- search_vault: {"query": "..."} — Search Obsidian Second Brain.',
+    '- save_skill: {"name": "...", "description": "...", "steps": "..."} — Save a reusable workflow skill when Uday says "remember how to do this".',
+    '- list_skills: {} — List saved workflows in 50-Skills.',
+    '- delete_skill: {"name": "..."} — Remove a saved skill.',
     '- import_knowledge: {"source": "chrome_bookmarks|youtube|github|apple_notes|whatsapp|chatgpt_export", "url": "...", "filePath": "...", "limit": 15} — Bulk-import YouTube transcripts/playlists, GitHub repos/stars, Apple Notes, ChatGPT exports, or Chrome bookmarks into Obsidian Second Brain.',
     '- task_radar: {"action": "scan|list|complete|dismiss", "taskId": "..."} — Check or scan pending WhatsApp (personal vs group) & Gmail deadlines/tasks (NEVER auto-executes assignments; only reminds Uday early).',
     '- agent_delegate: {"agent": "openclaw|hermes", "prompt": "..."} — Delegate deep coding/research/CLI work to Hermes Agent or OpenClaw Gateway.',
@@ -652,6 +665,22 @@ async function executeBrainTool(tool) {
     return { ok: false, error: `Unsupported comms_triage action: ${action}` };
   }
 
+  if (name === "screen_draw") {
+    return drawScreenOverlay(args);
+  }
+
+  if (name === "save_skill") {
+    return saveSkill(args);
+  }
+
+  if (name === "list_skills") {
+    return { ok: true, skills: listSkills().map(({ slug, name: n, description }) => ({ slug, name: n, description })) };
+  }
+
+  if (name === "delete_skill") {
+    return deleteSkill(args.name || args.slug || "");
+  }
+
   if (name === "mac_power") {
     return runMacPowerAction(args);
   }
@@ -679,10 +708,12 @@ export async function runAgentBrain({
   recentMessages = [],
   rollingSummary = "",
   includeScreenshot = true,
+  overrideImageBase64 = "",
 }) {
   const profile = await getCachedLaptopProfile();
   const rag = buildRagContext(prompt, 6);
   const memoryContext = rag.text || "";
+  const skillsIndex = buildSkillsIndexText();
   const historyLines = (recentMessages || [])
     .slice(-10)
     .map((m) => `${m.role === "user" ? "Uday" : "Sunday"}: ${String(m.text || "").slice(0, 220)}`);
@@ -696,7 +727,7 @@ export async function runAgentBrain({
   let lastModel = "jarvis-brain";
   let usedVisionAnywhere = false;
   let lastScreenCtx = await getLiveScreenContext();
-  let nextBrowserScreenshot = "";
+  let nextBrowserScreenshot = String(overrideImageBase64 || "");
 
   for (let step = 1; step <= MAX_BRAIN_STEPS; step++) {
     let imageBase64 = nextBrowserScreenshot;
@@ -715,6 +746,7 @@ export async function runAgentBrain({
       profile,
       screenCtx: lastScreenCtx,
       memoryContext,
+      skillsIndex,
       recentChat,
       stepHistory,
       hasImage: Boolean(imageBase64),

@@ -152,6 +152,10 @@ class FridayWakeService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private val isTranscribing = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var liveVoiceClient: LiveVoiceClient? = null
+    @Volatile
+    private var liveModeActive = false
     private var pendingGoalAfterUnlock: String? = null
     @Volatile
     private var lastAwakeInteractionAt: Long = 0L
@@ -367,6 +371,15 @@ class FridayWakeService : Service() {
                         continue
                     }
                     consecutiveReadErrors = 0
+                    val liveClient = liveVoiceClient
+                    if (liveModeActive && liveClient != null && isAwake && activePersona == "SUNDAY") {
+                        liveClient.sendPcm(frame, read)
+                        lastAwakeInteractionAt = System.currentTimeMillis()
+                        capturing = false
+                        preRollLen = 0
+                        speechLen = 0
+                        continue
+                    }
                     val now = System.currentTimeMillis()
                     if (isSpeakingTts || tts?.isSpeaking == true || activeMediaPlayer?.isPlaying == true ||
                         (isExecutingCommand && pendingApprovalDeferred == null) ||
@@ -593,6 +606,7 @@ class FridayWakeService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        stopLiveSession()
         isRunning = false
         isAwake = false
         pendingGoalAfterUnlock = null
@@ -969,6 +983,52 @@ class FridayWakeService : Service() {
         }
     }
 
+    private fun stopLiveSession() {
+        liveModeActive = false
+        liveVoiceClient?.close()
+        liveVoiceClient = null
+    }
+
+    private fun tryStartLiveSession() {
+        if (destroyed || liveVoiceClient != null || activePersona != "SUNDAY") return
+        scope.launch(Dispatchers.IO) {
+            val wsUrl = HubClient.getLiveWebSocketUrl(applicationContext) ?: return@launch
+            if (destroyed || !isAwake || activePersona != "SUNDAY") return@launch
+            val client = LiveVoiceClient(
+                wsUrl = wsUrl,
+                onReady = {
+                    liveModeActive = true
+                    wakeStatusText = "SUNDAY LIVE (say \"Bye SUNDAY\" to sleep)"
+                    refreshNotification()
+                    Log.i("FridayWakeService", "Gemini Live session active on M35")
+                },
+                onSleepNow = {
+                    mainHandler.post {
+                        stopLiveSession()
+                        isAwake = false
+                        wakeStatusText = "Sleeping (say \"Hey SUNDAY\" or \"Hey FRIDAY\")"
+                        refreshNotification()
+                        speak("Standing by.", persona = "SUNDAY", allowWhileSleeping = true)
+                    }
+                },
+                onSpeakingState = { speaking ->
+                    isSpeakingTts = speaking
+                    if (!speaking) lastTtsEndedAt = System.currentTimeMillis()
+                },
+                onFallback = { reason ->
+                    Log.w("FridayWakeService", "Gemini Live fallback ($reason) — using Classic Groq/Kokoro")
+                    stopLiveSession()
+                    if (isAwake) {
+                        wakeStatusText = "$activePersona AWAKE (Classic fallback)"
+                        refreshNotification()
+                    }
+                }
+            )
+            liveVoiceClient = client
+            client.connect()
+        }
+    }
+
     private fun handleHeardSpeech(spoken: String) {
         val lower = spoken.lowercase(Locale.US).trim()
         Log.i("FridayWakeService", "STT heard (awake=$isAwake): $spoken")
@@ -977,6 +1037,7 @@ class FridayWakeService : Service() {
         if (sleepRegex.containsMatchIn(lower)) {
             if (isAwake) {
                 val sleptPersona = activePersona
+                stopLiveSession()
                 isAwake = false
                 pendingGoalAfterUnlock = null
                 pendingApprovalDeferred?.takeIf { !it.isCompleted }?.complete(false)
@@ -1011,6 +1072,7 @@ class FridayWakeService : Service() {
                     executeVoiceGoal(trailingGoal)
                 } else {
                     speak("Yes, $activePersona listening.")
+                    if (activePersona == "SUNDAY") tryStartLiveSession()
                 }
             }
             return

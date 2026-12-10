@@ -22,6 +22,9 @@ import {
   getLiveCooldownInfo,
   isLiveCoolingDown,
 } from "./gemini_live.mjs";
+import { runAgentBrain } from "./brain_engine.mjs";
+import { captureScreenRegionJpeg, drawScreenOverlay } from "./screen_overlay.mjs";
+import { deleteSkill, listSkills, saveSkill } from "../second-brain/skills.mjs";
 import { delegateToExternalAgent, getAgentBridgeStatus } from "./agent_bridge.mjs";
 import { startAutopilotScheduler } from "./autopilot_scheduler.mjs";
 import { startTelegramBotPoller } from "./telegram_bot.mjs";
@@ -627,6 +630,54 @@ const server = http.createServer(async (req, res) => {
       }
       const status = saveAiKeys({ omniroute: String(apiKey).trim() });
       return sendJson(res, 200, { ok: true, ...status });
+    }
+
+    if (req.method === "GET" && pathname === "/api/skills") {
+      return sendJson(res, 200, {
+        ok: true,
+        skills: listSkills().map(({ slug, name, description, path: p }) => ({ slug, name, description, path: p })),
+      });
+    }
+
+    if (req.method === "POST" && pathname === "/api/skills") {
+      const body = await readJsonBody(req);
+      const saved = saveSkill(body || {});
+      return sendJson(res, saved.ok ? 200 : 400, saved);
+    }
+
+    if (req.method === "DELETE" && pathname.startsWith("/api/skills/")) {
+      const slug = decodeURIComponent(pathname.slice("/api/skills/".length));
+      const resDel = deleteSkill(slug);
+      return sendJson(res, resDel.ok ? 200 : 404, resDel);
+    }
+
+    if (req.method === "POST" && pathname === "/api/screen/draw") {
+      const body = await readJsonBody(req);
+      const out = await drawScreenOverlay(body || {});
+      return sendJson(res, out.ok ? 200 : 500, out);
+    }
+
+    if (req.method === "POST" && pathname === "/api/screen/area-ask") {
+      const body = await readJsonBody(req);
+      const cap = await captureScreenRegionJpeg(body || {});
+      if (!cap.ok) return sendJson(res, 500, cap);
+      await drawScreenOverlay({
+        type: "box",
+        x: body?.x ?? 0.25,
+        y: body?.y ?? 0.25,
+        w: body?.w ?? 0.3,
+        h: body?.h ?? 0.3,
+        label: "Inspecting area",
+        color: "cyan",
+        durationMs: 3500,
+      }).catch(() => {});
+      const q = String(body?.prompt || "Explain what is inside this highlighted screen area and what I should do next.").trim();
+      const brain = await runAgentBrain({
+        prompt: `[Area-Select Vision Question] ${q}`,
+        includeScreenshot: false,
+        overrideImageBase64: cap.base64,
+      });
+      return sendJson(res, 200, { ok: true, region: cap.region, reply: brain.reply, model: brain.model });
     }
 
     if (req.method === "GET" && pathname === "/api/live/status") {

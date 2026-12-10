@@ -1388,8 +1388,54 @@ function showTapDot(clientX, clientY) {
   setTimeout(() => dot.remove(), 350);
 }
 
-document.getElementById("screenImg").addEventListener("click", async (e) => {
-  if (tapMode === "off" || suppressNextClick) return;
+let areaAskMode = false;
+let areaDragStart = null;
+const areaBtn = document.getElementById("areaAskBtn");
+areaBtn?.addEventListener("click", () => {
+  areaAskMode = !areaAskMode;
+  areaBtn.classList.toggle("active", areaAskMode);
+  areaBtn.textContent = areaAskMode ? "🎯 Drag Area..." : "🎯 Area Ask";
+});
+
+const screenImgEl = document.getElementById("screenImg");
+screenImgEl.addEventListener("pointerdown", (e) => {
+  if (!areaAskMode) return;
+  const rect = screenImgEl.getBoundingClientRect();
+  areaDragStart = {
+    x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+    y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+  };
+  e.preventDefault();
+});
+
+screenImgEl.addEventListener("pointerup", async (e) => {
+  if (!areaAskMode || !areaDragStart) return;
+  const rect = screenImgEl.getBoundingClientRect();
+  const endX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  const endY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+  const x = Math.min(areaDragStart.x, endX);
+  const y = Math.min(areaDragStart.y, endY);
+  const w = Math.max(0.06, Math.abs(endX - areaDragStart.x));
+  const h = Math.max(0.06, Math.abs(endY - areaDragStart.y));
+  areaDragStart = null;
+  areaAskMode = false;
+  if (areaBtn) {
+    areaBtn.classList.remove("active");
+    areaBtn.textContent = "🎯 Area Ask";
+  }
+  const q = window.prompt("Ask Sunday about this screen area:", "Explain what is in this area and what to do next.") || "";
+  if (!q.trim()) return;
+  const statusEl = document.getElementById("screenStatus");
+  if (statusEl) statusEl.textContent = "Sunday inspecting selected area...";
+  const res = await api("/api/screen/area-ask", {
+    method: "POST",
+    body: JSON.stringify({ x, y, w, h, prompt: q.trim() }),
+  });
+  if (statusEl) statusEl.textContent = res.reply || res.error || "Done.";
+});
+
+screenImgEl.addEventListener("click", async (e) => {
+  if (areaAskMode || tapMode === "off" || suppressNextClick) return;
   showTapDot(e.clientX, e.clientY);
   const rect = e.target.getBoundingClientRect();
   const normX = (e.clientX - rect.left) / rect.width;
