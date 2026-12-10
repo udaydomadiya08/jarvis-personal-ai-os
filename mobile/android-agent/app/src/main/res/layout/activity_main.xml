@@ -50,6 +50,13 @@
             android:text="Ambient: ON" />
 
         <Button
+            android:id="@+id/btnWakeToggle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:text="Voice: ON" />
+
+        <Button
             android:id="@+id/btnSettings"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

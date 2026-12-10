@@ -143,6 +143,9 @@ class KeepAliveService : Service() {
                     if (JarvisAccessibilityService.instance == null) {
                         AccessibilityKeepAlive.ensureAccessibilityEnabled(applicationContext)
                     }
+                    if (FridayWakeService.isEnabled(applicationContext) && !FridayWakeService.isRunning) {
+                        FridayWakeService.startIfPermitted(applicationContext)
+                    }
                     delay(15_000L)
                 }
             }

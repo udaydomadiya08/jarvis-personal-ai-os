@@ -111,6 +111,34 @@ class FridayWakeService : Service() {
                 )
             }
         }
+
+        fun scheduleServiceRestart(context: Context, delayMs: Long = 900L) {
+            if (!isEnabled(context)) return
+            runCatching {
+                val intent = Intent(context, FridayWakeService::class.java)
+                val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    PendingIntent.getForegroundService(
+                        context,
+                        77,
+                        intent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                    )
+                } else {
+                    PendingIntent.getService(
+                        context,
+                        77,
+                        intent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                    )
+                }
+                val am = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+                am.setAndAllowWhileIdle(
+                    android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    android.os.SystemClock.elapsedRealtime() + delayMs,
+                    pi
+                )
+            }
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -604,6 +632,15 @@ class FridayWakeService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (isEnabled(this)) {
+            Log.i("FridayWakeService", "Task removed (Recents swipe) — scheduling immediate restart")
+            scheduleServiceRestart(applicationContext, 600L)
+            startIfPermitted(applicationContext)
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         destroyed = true
         stopLiveSession()
@@ -633,6 +670,10 @@ class FridayWakeService : Service() {
         scope.cancel()
         wakeStatusText = "FRIDAY Wake: Off"
         super.onDestroy()
+        if (isEnabled(this)) {
+            Log.w("FridayWakeService", "Unexpected destroy while enabled — auto-restarting")
+            scheduleServiceRestart(applicationContext, 900L)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

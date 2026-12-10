@@ -31,6 +31,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var tvAmbientStatus: TextView
     private lateinit var btnAmbientToggle: Button
+    private lateinit var btnWakeToggle: Button
     private lateinit var etGoal: EditText
     private lateinit var tvLog: TextView
     private lateinit var scrollLog: ScrollView
@@ -56,6 +57,7 @@ class MainActivity : AppCompatActivity() {
         tvStatus = findViewById(R.id.tvStatus)
         tvAmbientStatus = findViewById(R.id.tvAmbientStatus)
         btnAmbientToggle = findViewById(R.id.btnAmbientToggle)
+        btnWakeToggle = findViewById(R.id.btnWakeToggle)
         etGoal = findViewById(R.id.etGoal)
         tvLog = findViewById(R.id.tvLog)
         scrollLog = findViewById(R.id.scrollLog)
@@ -95,6 +97,12 @@ class MainActivity : AppCompatActivity() {
         btnAmbientToggle.setOnClickListener {
             val next = !AmbientAudioService.isEnabled(this)
             AmbientAudioService.setEnabled(this, next)
+            refreshStatus()
+        }
+
+        btnWakeToggle.setOnClickListener {
+            val next = !FridayWakeService.isEnabled(this)
+            FridayWakeService.setEnabled(this, next)
             refreshStatus()
         }
 
@@ -145,6 +153,8 @@ class MainActivity : AppCompatActivity() {
         }
         val ambientOn = AmbientAudioService.isEnabled(this)
         btnAmbientToggle.text = if (ambientOn) "Ambient: ON" else "Ambient: OFF"
+        val wakeOn = FridayWakeService.isEnabled(this)
+        btnWakeToggle.text = if (wakeOn) "Voice: ON" else "Voice: OFF"
         tvAmbientStatus.text = if (ambientOn) {
             AmbientAudioService.lastStatusText
         } else {
