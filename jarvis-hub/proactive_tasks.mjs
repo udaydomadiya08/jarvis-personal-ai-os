@@ -168,7 +168,7 @@ async function classifyWithAi(snippets, { allowHeuristic = false } = {}) {
       let content = "";
       if (ep.kind === "gemini") {
         let contentText = "";
-        for (const gModel of ["gemini-flash-latest", "gemini-3-flash-preview", "gemini-2.5-flash"]) {
+        for (const gModel of ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3-flash-preview", "gemini-2.5-flash"]) {
           const resp = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${gModel}:generateContent?key=${encodeURIComponent(
               ep.key

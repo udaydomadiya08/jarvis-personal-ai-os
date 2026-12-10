@@ -907,16 +907,188 @@ function syncJarvisButtons() {
   }
   window.__jarvisStartListening = startListening;
 
-  function setJarvisVoice(enable) {
+  let liveWs = null;
+  let liveMicProc = null;
+  let liveMicSource = null;
+  let livePlayCtx = null;
+  let livePlayCursor = 0;
+  let liveActiveSources = [];
+  let liveAiBuffer = "";
+
+  function stopLivePlayback() {
+    for (const s of liveActiveSources) {
+      try { s.stop(); } catch {}
+    }
+    liveActiveSources = [];
+    if (livePlayCtx) livePlayCursor = livePlayCtx.currentTime;
+  }
+
+  function playLivePcm24k(base64Pcm, rate = 24000) {
+    try {
+      if (!livePlayCtx) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        livePlayCtx = new Ctx({ sampleRate: rate });
+        livePlayCursor = livePlayCtx.currentTime;
+      }
+      if (livePlayCtx.state === "suspended") livePlayCtx.resume().catch(() => {});
+      const bin = atob(base64Pcm);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const i16 = new Int16Array(bytes.buffer);
+      const f32 = new Float32Array(i16.length);
+      for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
+      const buf = livePlayCtx.createBuffer(1, f32.length, rate);
+      buf.getChannelData(0).set(f32);
+      const src = livePlayCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(livePlayCtx.destination);
+      const startAt = Math.max(livePlayCtx.currentTime + 0.02, livePlayCursor);
+      src.start(startAt);
+      livePlayCursor = startAt + buf.duration;
+      liveActiveSources.push(src);
+      src.onended = () => {
+        liveActiveSources = liveActiveSources.filter((x) => x !== src);
+        if (liveActiveSources.length === 0 && liveWs) {
+          setLiveOrbState("listening", 'Live · Say "Bye Sunday" to sleep');
+        }
+      };
+    } catch {}
+  }
+
+  function stopGeminiLiveCall() {
+    if (liveMicProc) {
+      try { liveMicProc.disconnect(); } catch {}
+      liveMicProc = null;
+    }
+    if (liveMicSource) {
+      try { liveMicSource.disconnect(); } catch {}
+      liveMicSource = null;
+    }
+    if (liveWs) {
+      try { liveWs.close(); } catch {}
+      liveWs = null;
+    }
+    stopLivePlayback();
+  }
+
+  async function tryStartGeminiLiveCall() {
+    if (!handsFree || wakeStandby || liveWs) return false;
+    try {
+      const status = await fetch("/api/live/status", { headers: authHeaders() }).then((r) => r.json());
+      if (!status?.available) return false;
+    } catch {
+      return false;
+    }
+
+    return await new Promise((resolve) => {
+      let settled = false;
+      const fallbackToClassic = (why) => {
+        stopGeminiLiveCall();
+        if (!settled) {
+          settled = true;
+          resolve(false);
+        }
+        if (handsFree && !wakeStandby) {
+          setLiveOrbState("listening", `Classic fallback (${why || "Live unavailable"})`);
+          startListening();
+        }
+      };
+
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${location.host}/ws/live?token=${encodeURIComponent(token)}`);
+      liveWs = ws;
+      setLiveOrbState("listening", "Connecting Gemini Live...");
+
+      ws.onmessage = async (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "ready") {
+            if (!settled) {
+              settled = true;
+              resolve(true);
+            }
+            liveAiBuffer = "";
+            setLiveOrbState("listening", 'Gemini Live · Say "Bye Sunday" to sleep');
+            try {
+              const stream = await ensureMicStream();
+              const Ctx = window.AudioContext || window.webkitAudioContext;
+              const capCtx = audioCtx || new Ctx();
+              if (capCtx.state === "suspended") await capCtx.resume().catch(() => {});
+              liveMicSource = capCtx.createMediaStreamSource(stream);
+              liveMicProc = capCtx.createScriptProcessor(4096, 1, 1);
+              const inRate = capCtx.sampleRate || 48000;
+              liveMicProc.onaudioprocess = (e) => {
+                if (!liveWs || liveWs.readyState !== 1 || wakeStandby) return;
+                const input = e.inputBuffer.getChannelData(0);
+                const ratio = inRate / 16000;
+                const outLen = Math.floor(input.length / ratio);
+                const pcm = new Int16Array(outLen);
+                for (let i = 0; i < outLen; i++) {
+                  const s = Math.max(-1, Math.min(1, input[Math.floor(i * ratio)] || 0));
+                  pcm[i] = s < 0 ? s * 32768 : s * 32767;
+                }
+                const bytes = new Uint8Array(pcm.buffer);
+                let bin = "";
+                for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+                liveWs.send(JSON.stringify({ type: "pcm", data: btoa(bin) }));
+              };
+              liveMicSource.connect(liveMicProc);
+              liveMicProc.connect(capCtx.destination);
+            } catch (micErr) {
+              fallbackToClassic(micErr.message);
+            }
+            return;
+          }
+          if (msg.type === "inputTranscript" && msg.text) {
+            const youEl = document.getElementById("liveYouText");
+            if (youEl) youEl.textContent = `You: "${msg.text}"`;
+          } else if (msg.type === "outputTranscript" && msg.text) {
+            liveAiBuffer += msg.text;
+            const aiEl = document.getElementById("liveAiText");
+            if (aiEl) aiEl.textContent = liveAiBuffer;
+          } else if (msg.type === "audio" && msg.pcmBase64) {
+            setLiveOrbState("speaking", "Sunday Live speaking...");
+            playLivePcm24k(msg.pcmBase64, msg.rate || 24000);
+          } else if (msg.type === "interrupted") {
+            stopLivePlayback();
+            liveAiBuffer = "";
+            setLiveOrbState("listening", "Listening...");
+          } else if (msg.type === "turnComplete") {
+            liveAiBuffer = "";
+          } else if (msg.type === "sleepNow") {
+            wakeStandby = true;
+            syncStandbyButton();
+            stopGeminiLiveCall();
+            setLiveOrbState("listening", 'Standby · Say "Hey Sunday"');
+            if (handsFree) startListening();
+          } else if (msg.type === "fallback") {
+            fallbackToClassic(msg.reason || "limit");
+          }
+        } catch {}
+      };
+      ws.onerror = () => fallbackToClassic("network");
+      ws.onclose = () => {
+        if (!settled) fallbackToClassic("closed");
+      };
+    });
+  }
+
+  async function setJarvisVoice(enable) {
     unlockAudio();
     handsFree = enable;
     syncJarvisButtons();
     if (handsFree) {
-      startListening();
+      if (!wakeStandby) {
+        const liveOk = await tryStartGeminiLiveCall();
+        if (!liveOk && handsFree) startListening();
+      } else {
+        startListening();
+      }
       if ("wakeLock" in navigator) {
         navigator.wakeLock.request("screen").then((wl) => { wakeLock = wl; }).catch(() => {});
       }
     } else {
+      stopGeminiLiveCall();
       releaseMicStream();
       if (wakeLock) {
         wakeLock.release().catch(() => {});
@@ -954,17 +1126,21 @@ function syncJarvisButtons() {
     syncStandbyButton();
     if (!handsFree) {
       setJarvisVoice(true);
-    } else {
-      setLiveOrbState(
-        "listening",
-        wakeStandby ? 'Standby · Say "Hey Sunday"' : 'Active · Say "Bye Sunday" to sleep'
-      );
+    } else if (wakeStandby) {
+      stopGeminiLiveCall();
+      setLiveOrbState("listening", 'Standby · Say "Hey Sunday"');
       const aiEl = document.getElementById("liveAiText");
-      if (aiEl) {
-        aiEl.textContent = wakeStandby
-          ? 'Standby mode active. Say "Hey Sunday" to wake.'
-          : 'Active session resumed. Say "Bye Sunday" to sleep.';
-      }
+      if (aiEl) aiEl.textContent = 'Standby mode active. Say "Hey Sunday" to wake.';
+      startListening();
+    } else {
+      const aiEl = document.getElementById("liveAiText");
+      if (aiEl) aiEl.textContent = 'Active session resumed. Say "Bye Sunday" to sleep.';
+      tryStartGeminiLiveCall().then((liveOk) => {
+        if (!liveOk && handsFree && !wakeStandby) {
+          setLiveOrbState("listening", 'Active · Say "Bye Sunday" to sleep');
+          startListening();
+        }
+      });
     }
   });
   document.getElementById("liveWatchBtn")?.addEventListener("click", (e) => {

@@ -213,9 +213,10 @@ let openrouterCooldownUntil = 0;
 async function callGeminiProvider(apiKey, promptText, imageBase64) {
   if (Date.now() < geminiCooldownUntil) return null;
   const models = [
+    "gemini-3.8-flash",
     "gemini-flash-latest",
     "gemini-3-flash-preview",
-    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
   ];
 
   for (const model of models) {

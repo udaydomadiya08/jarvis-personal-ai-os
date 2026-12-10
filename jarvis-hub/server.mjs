@@ -15,6 +15,13 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 import { getAiKeysStatus, loadAiKeys, saveAiKeys } from "./ai_keys.mjs";
+import {
+  createGeminiLiveSession,
+  DEFAULT_LIVE_MODEL,
+  DEFAULT_LIVE_VOICE,
+  getLiveCooldownInfo,
+  isLiveCoolingDown,
+} from "./gemini_live.mjs";
 import { delegateToExternalAgent, getAgentBridgeStatus } from "./agent_bridge.mjs";
 import { startAutopilotScheduler } from "./autopilot_scheduler.mjs";
 import { startTelegramBotPoller } from "./telegram_bot.mjs";
@@ -622,6 +629,18 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, ...status });
     }
 
+    if (req.method === "GET" && pathname === "/api/live/status") {
+      const keys = loadAiKeys();
+      return sendJson(res, 200, {
+        ok: true,
+        available: Boolean(keys.gemini) && !isLiveCoolingDown(),
+        hasGeminiKey: Boolean(keys.gemini),
+        model: DEFAULT_LIVE_MODEL,
+        voice: DEFAULT_LIVE_VOICE,
+        ...getLiveCooldownInfo(),
+      });
+    }
+
     if (req.method === "POST" && pathname === "/api/tts") {
       const { text, voice = "am_fenrir", speed = 1.0 } = await readJsonBody(req);
       if (!text || !String(text).trim()) {
@@ -744,23 +763,134 @@ function decodeWsFrames(buffer) {
   return { messages, rest: buffer.subarray(offset), closed: false };
 }
 
-function encodeWsBinaryFrame(payload) {
+function encodeWsFrame(payload, firstByte = 0x82) {
   const len = payload.length;
   let header;
   if (len < 126) {
-    header = Buffer.from([0x82, len]);
+    header = Buffer.from([firstByte, len]);
   } else if (len < 65536) {
     header = Buffer.allocUnsafe(4);
-    header[0] = 0x82;
+    header[0] = firstByte;
     header[1] = 126;
     header.writeUInt16BE(len, 2);
   } else {
     header = Buffer.allocUnsafe(10);
-    header[0] = 0x82;
+    header[0] = firstByte;
     header[1] = 127;
     header.writeBigUInt64BE(BigInt(len), 2);
   }
   return Buffer.concat([header, payload]);
+}
+
+function encodeWsBinaryFrame(payload) {
+  return encodeWsFrame(payload, 0x82);
+}
+
+function encodeWsTextFrame(text) {
+  return encodeWsFrame(Buffer.from(String(text || ""), "utf8"), 0x81);
+}
+
+function attachLiveVoiceClient(sock) {
+  const sendWs = (obj) => {
+    if (sock.destroyed || !sock.writable) return;
+    try {
+      sock.write(encodeWsTextFrame(JSON.stringify(obj)));
+    } catch {}
+  };
+  const keys = loadAiKeys();
+  if (!keys.gemini) {
+    sendWs({ type: "fallback", reason: "key", message: "No Gemini API key configured." });
+    try { sock.end(); } catch {}
+    return;
+  }
+
+  const liveTools = [
+    {
+      functionDeclarations: [
+        {
+          name: "run_mac_task",
+          description:
+            "Execute any Mac action, open app/URL, check WhatsApp/Gmail/Second Brain/deadlines, or answer using Mac screen vision.",
+          parameters: {
+            type: "OBJECT",
+            properties: {
+              request: { type: "STRING", description: "Exact user task or question for Sunday Hub." },
+            },
+            required: ["request"],
+          },
+        },
+        {
+          name: "go_to_sleep",
+          description: "Put Sunday Live into standby mode when Uday says Bye Sunday or go to sleep.",
+          parameters: { type: "OBJECT", properties: {} },
+        },
+      ],
+    },
+  ];
+
+  const liveSession = createGeminiLiveSession({
+    apiKey: keys.gemini,
+    model: DEFAULT_LIVE_MODEL,
+    voice: DEFAULT_LIVE_VOICE,
+    systemInstruction:
+      "You are SUNDAY, Uday's real-time AI voice assistant on his MacBook. Keep spoken replies concise, natural, and conversational (1-2 sentences). Always call run_mac_task whenever Uday asks to control the Mac, check WhatsApp/Gmail/deadlines/Second Brain, or inspect his screen. Call go_to_sleep if he says Bye Sunday or stop listening.",
+    tools: liveTools,
+    onEvent: async (ev) => {
+      if (ev.type === "toolCall") {
+        const responses = [];
+        for (const call of ev.calls || []) {
+          if (call.name === "go_to_sleep") {
+            sendWs({ type: "sleepNow" });
+            responses.push({ id: call.id, name: call.name, response: { ok: true } });
+            continue;
+          }
+          if (call.name === "run_mac_task") {
+            try {
+              const res = await handleUserPrompt(String(call.args?.request || ""), { seeScreen: true });
+              responses.push({
+                id: call.id,
+                name: call.name,
+                response: { reply: res?.message?.text || "Done." },
+              });
+            } catch (err) {
+              responses.push({
+                id: call.id,
+                name: call.name,
+                response: { error: err?.message || "Task failed" },
+              });
+            }
+          }
+        }
+        if (responses.length > 0) liveSession.sendToolResponses(responses);
+        return;
+      }
+      sendWs(ev);
+      if (ev.type === "fallback" || ev.type === "closed") {
+        try { sock.end(); } catch {}
+      }
+    },
+  });
+
+  let buf = Buffer.alloc(0);
+  sock.on("data", (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    const parsed = decodeWsFrames(buf);
+    buf = parsed.rest;
+    if (parsed.closed) {
+      liveSession.close();
+      sock.end();
+      return;
+    }
+    for (const raw of parsed.messages) {
+      try {
+        const msg = JSON.parse(raw);
+        if (msg.type === "pcm" && msg.data) liveSession.sendPcm(msg.data);
+        else if (msg.type === "text" && msg.text) liveSession.sendText(msg.text);
+      } catch {}
+    }
+  });
+  sock.on("close", () => liveSession.close());
+  sock.on("error", () => liveSession.close());
 }
 
 const screenWsClients = new Map();
@@ -841,8 +971,9 @@ server.on("upgrade", (req, socket) => {
   const urlObj = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
   const isInput = urlObj.pathname === "/ws/input";
   const isScreen = urlObj.pathname === "/ws/screen";
-  if ((!isInput && !isScreen) || !isAuthorized(req, urlObj)) {
-    if (isInput || isScreen) recordAuthFailure(clientIp);
+  const isLive = urlObj.pathname === "/ws/live";
+  if ((!isInput && !isScreen && !isLive) || !isAuthorized(req, urlObj)) {
+    if (isInput || isScreen || isLive) recordAuthFailure(clientIp);
     socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
     socket.destroy();
     return;
@@ -869,6 +1000,10 @@ server.on("upgrade", (req, socket) => {
 
   if (isScreen) {
     attachScreenClient(socket);
+    return;
+  }
+  if (isLive) {
+    attachLiveVoiceClient(socket);
     return;
   }
 
