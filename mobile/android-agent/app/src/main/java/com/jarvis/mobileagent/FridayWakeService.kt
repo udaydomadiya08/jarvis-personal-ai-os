@@ -168,6 +168,10 @@ class FridayWakeService : Service() {
         "\\b(?:hey|hi|ok|okay|yo|hello|have|a)[\\s,]+(fr[ie]+d+a+y|hriday|frieda|riday|frija|sun[\\s-]?day|sanday|sunde|sundae|son[\\s-]?day)\\b",
         RegexOption.IGNORE_CASE
     )
+    private val bixbyRegex = Regex(
+        "\\b(?:hey|hi|ok|okay|yo|hello)[\\s,]+(bixby|bigsby|big\\s*b|bicksby|bixbee)\\b",
+        RegexOption.IGNORE_CASE
+    )
     private val sleepRegex = Regex(
         "\\b(?:(?:bye|by|buy|bi|my|goodbye|good\\s*bye|goodnight)[\\s,]+(?:fr[ie]+d+a+y|hriday|frieda|riday|frija|sun[\\s-]?day|sanday|sunde|sundae|son[\\s-]?day)|go\\s+to\\s+sleep|stop\\s+listening|standby|shut\\s*up|shut\\s*off)\\b",
         RegexOption.IGNORE_CASE
@@ -184,6 +188,8 @@ class FridayWakeService : Service() {
     private var liveVoiceClient: LiveVoiceClient? = null
     @Volatile
     private var liveModeActive = false
+    @Volatile
+    private var bixbyYieldUntil: Long = 0L
     private var pendingGoalAfterUnlock: String? = null
     @Volatile
     private var lastAwakeInteractionAt: Long = 0L
@@ -344,6 +350,11 @@ class FridayWakeService : Service() {
 
         var initFailures = 0
         while (scope.isActive && !destroyed && isEnabled(this@FridayWakeService)) {
+            val yieldRemaining = bixbyYieldUntil - System.currentTimeMillis()
+            if (yieldRemaining > 0L) {
+                delay(min(yieldRemaining, 1000L))
+                continue
+            }
             val recorder = runCatching {
                 AudioRecord(
                     MediaRecorder.AudioSource.VOICE_RECOGNITION,
@@ -388,6 +399,10 @@ class FridayWakeService : Service() {
             try {
                 recorder.startRecording()
                 while (scope.isActive && !destroyed && isEnabled(this@FridayWakeService)) {
+                    if (System.currentTimeMillis() < bixbyYieldUntil) {
+                        Log.i("FridayWakeService", "Releasing mic temporarily for Bixby")
+                        break
+                    }
                     val read = recorder.read(frame, 0, frameSize)
                     if (read <= 0) {
                         consecutiveReadErrors++
@@ -1070,9 +1085,51 @@ class FridayWakeService : Service() {
         }
     }
 
+    private fun handOffToBixby(trailingGoal: String) {
+        stopLiveSession()
+        stopActiveSpeech()
+        isAwake = false
+        bixbyYieldUntil = System.currentTimeMillis() + 12_000L
+        wakeStatusText = "Yielded mic to Bixby (12s)"
+        refreshNotification()
+        Log.i("FridayWakeService", "Handing off to Bixby (goal='$trailingGoal')")
+        mainHandler.post {
+            wakeDisplayBriefly()
+            val pm = packageManager
+            val bixbyIntent = pm.getLaunchIntentForPackage("com.samsung.android.bixby.agent")?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (trailingGoal.isNotBlank()) {
+                    putExtra(android.app.SearchManager.QUERY, trailingGoal)
+                    putExtra(Intent.EXTRA_TEXT, trailingGoal)
+                }
+            } ?: Intent(Intent.ACTION_VOICE_COMMAND).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (trailingGoal.isNotBlank()) {
+                    putExtra(android.app.SearchManager.QUERY, trailingGoal)
+                }
+            }
+            runCatching { startActivity(bixbyIntent) }
+                .onFailure {
+                    runCatching {
+                        startActivity(
+                            Intent(Intent.ACTION_VOICE_COMMAND).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+        }
+    }
+
     private fun handleHeardSpeech(spoken: String) {
         val lower = spoken.lowercase(Locale.US).trim()
         Log.i("FridayWakeService", "STT heard (awake=$isAwake): $spoken")
+
+        // Check Bixby handoff first so "Hey Bixby" releases our mic and opens Bixby immediately
+        val bixbyMatch = bixbyRegex.find(lower)
+        if (bixbyMatch != null) {
+            val trailingGoal = spoken.substring(bixbyMatch.range.last + 1).trim(' ', ',', '.', '!')
+            handOffToBixby(trailingGoal)
+            return
+        }
 
         // Always check sleep phrases first so "Bye Jarvis" / "Bye Friday" can never wake while sleeping
         if (sleepRegex.containsMatchIn(lower)) {
