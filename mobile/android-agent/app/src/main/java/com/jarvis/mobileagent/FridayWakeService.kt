@@ -357,7 +357,7 @@ class FridayWakeService : Service() {
             }
             val recorder = runCatching {
                 AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.MIC,
                     sampleRate,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
@@ -365,7 +365,7 @@ class FridayWakeService : Service() {
                 ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
             }.getOrNull() ?: runCatching {
                 AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
                     sampleRate,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
@@ -388,7 +388,7 @@ class FridayWakeService : Service() {
             var preRollLen = 0
             var speechLen = 0
             var capturing = false
-            var noiseFloor = 160.0
+            var noiseFloor = 90.0
             var speechStartAt = 0L
             var lastSpeechAt = 0L
             var voicedFrames = 0
@@ -450,7 +450,7 @@ class FridayWakeService : Service() {
                     } else {
                         consecutiveZeroFrames = 0
                     }
-                    val threshold = max(250.0, min(1100.0, noiseFloor * 2.4))
+                    val threshold = max(115.0, min(750.0, noiseFloor * 1.85))
 
                     if (!capturing) {
                         if (read >= preRollCap) {
@@ -503,7 +503,7 @@ class FridayWakeService : Service() {
                         speechLen = 0
                         voicedFrames = 0
                         capturing = false
-                        if (totalSamples >= 6400 && frames >= 4) { // >= 0.40s & >= 4 voiced frames
+                        if (totalSamples >= 4800 && frames >= 3) { // >= 0.30s & >= 3 voiced frames
                             val wavBytes = encodeWavPcm16(speechBuf, totalSamples, sampleRate)
                             val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                             val groqKey = prefs.getString("groq_key", "")?.trim().orEmpty()
