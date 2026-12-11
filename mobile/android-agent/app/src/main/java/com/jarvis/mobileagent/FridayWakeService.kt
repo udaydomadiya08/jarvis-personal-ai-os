@@ -169,7 +169,7 @@ class FridayWakeService : Service() {
         RegexOption.IGNORE_CASE
     )
     private val bixbyRegex = Regex(
-        "\\b(?:(?:hey|hi|ok|okay|yo|hello|a)[\\s,.-]+(?:[bmvp]ixb[yei]|bigsby|big\\s*b|bicksby|b[\\s,.-]*x[\\s,.-]*b)|e[\\s,.-]+b[\\s,.-]*x[\\s,.-]*b)\\b",
+        "\\b(?:(?:hey|hi|ok|okay|yo|hello|e|a)[\\s,.-]+)?(?:[bmvp]ixb[yei]|bigsby|big\\s*b|bicksby|b[\\s,.-]*x[\\s,.-]*b)\\b",
         RegexOption.IGNORE_CASE
     )
     private val sleepRegex = Regex(
