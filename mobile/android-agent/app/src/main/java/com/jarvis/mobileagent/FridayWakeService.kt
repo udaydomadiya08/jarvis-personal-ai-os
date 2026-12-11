@@ -169,7 +169,7 @@ class FridayWakeService : Service() {
         RegexOption.IGNORE_CASE
     )
     private val bixbyRegex = Regex(
-        "\\b(?:(?:hey|hi|ok|okay|yo|hello|e|a)[\\s,.-]+)?(?:[bmvp]ixb[yei]|bigsby|big\\s*b|bicksby|b[\\s,.-]*x[\\s,.-]*b)\\b",
+        "\\b(?:(?:hey|hi|ok|okay|yo|hello|e|a)[\\s,.-]+)?(?:[bmvp]ixb[yei]?|[bm]ix[\\s,-]?[bm]e|bigsby|big\\s*b|bicksby|b[\\s,.-]*x[\\s,.-]*b)\\b",
         RegexOption.IGNORE_CASE
     )
     private val sleepRegex = Regex(
@@ -1093,30 +1093,38 @@ class FridayWakeService : Service() {
         wakeStatusText = "Yielded mic to Bixby (12s)"
         refreshNotification()
         Log.i("FridayWakeService", "Handing off to Bixby (goal='$trailingGoal')")
-        mainHandler.post {
+        mainHandler.postDelayed({
             wakeDisplayBriefly()
             val pm = packageManager
-            val bixbyIntent = pm.getLaunchIntentForPackage("com.samsung.android.bixby.agent")?.apply {
+            val voiceIntent = Intent(Intent.ACTION_VOICE_COMMAND).apply {
+                setPackage("com.samsung.android.bixby.agent")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 if (trailingGoal.isNotBlank()) {
                     putExtra(android.app.SearchManager.QUERY, trailingGoal)
                     putExtra(Intent.EXTRA_TEXT, trailingGoal)
                 }
-            } ?: Intent(Intent.ACTION_VOICE_COMMAND).apply {
+            }
+            val fallbackLaunch = pm.getLaunchIntentForPackage("com.samsung.android.bixby.agent")?.apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 if (trailingGoal.isNotBlank()) {
                     putExtra(android.app.SearchManager.QUERY, trailingGoal)
+                    putExtra(Intent.EXTRA_TEXT, trailingGoal)
                 }
             }
-            runCatching { startActivity(bixbyIntent) }
-                .onFailure {
-                    runCatching {
-                        startActivity(
-                            Intent(Intent.ACTION_VOICE_COMMAND).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
+            val chosen = if (voiceIntent.resolveActivity(pm) != null) voiceIntent else fallbackLaunch
+            if (chosen != null) {
+                runCatching { startActivity(chosen) }
+                    .onFailure {
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_VOICE_COMMAND).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
                     }
+            } else {
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VOICE_COMMAND).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
-        }
+            }
+        }, 250L)
     }
 
     private fun handleHeardSpeech(spoken: String) {
